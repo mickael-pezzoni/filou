@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"os"
@@ -22,10 +23,27 @@ func main() {
 	if len(dirs) > 0 {
 		switch dirs[0] {
 		case "-h", "--help":
-			fmt.Println("Usage : filou [dossier_gauche] [dossier_droit]\n\nAppuie sur ? dans le programme pour voir les touches.")
+			fmt.Println("Usage : filou [dossier_gauche] [dossier_droit]\n        filou update    met à jour filou et ses plugins\n\nAppuie sur ? dans le programme pour voir les touches.")
 			return
 		case "-v", "--version":
 			fmt.Println("filou", strings.TrimSpace(version))
+			return
+		case "update": // « filou ./update » ouvre un dossier de ce nom
+			if len(dirs) != 1 {
+				break
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			err := runUpdate(ctx)
+			interrupted := ctx.Err() != nil
+			stop()
+			if err != nil {
+				msg := frErr(err)
+				if interrupted {
+					msg = "mise à jour interrompue"
+				}
+				fmt.Fprintln(os.Stderr, "filou :", msg)
+				os.Exit(1)
+			}
 			return
 		case "--worker": // copie en arrière-plan, voir background.go
 			if len(dirs) != 2 {

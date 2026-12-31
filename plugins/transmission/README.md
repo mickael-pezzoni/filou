@@ -21,6 +21,8 @@ Sur la machine où tourne `filou` (remplace `amd64` par `arm64` si besoin) :
 
 Cette commande affiche le nombre de torrents et signale les dossiers introuvables.
 
+Ensuite, `filou update` met à jour ce plugin en même temps que `filou`.
+
 ## Configuration
 
     url = http://localhost:9091

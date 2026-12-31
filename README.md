@@ -13,6 +13,14 @@ Puis :
 
     filou [dossier_gauche] [dossier_droit]
 
+## Mettre à jour
+
+    filou update
+
+Installe la dernière version de `filou` et des plugins officiels déjà présents, après vérification des fichiers. Lance-la sans `sudo` : le mot de passe est demandé si besoin. Tes réglages, tes propres plugins et ceux que tu compiles toi-même ne sont pas touchés ; un `filou` compilé à la main, lui, est remplacé.
+
+(Pour ouvrir un dossier nommé `update` : `filou ./update`.)
+
 ## L'essentiel
 
 | Touche | Action |
