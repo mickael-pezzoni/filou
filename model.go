@@ -254,13 +254,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case jobDoneMsg:
 		m.finish(msg.j)
-		return m, tea.Batch(m.waitJob(), m.reload(""))
+		var cmd tea.Cmd
+		if m.dup != nil && !m.dup.Running {
+			cmd = m.dup.check()
+		}
+		return m, tea.Batch(m.waitJob(), m.reload(""), cmd)
 	case sizeMsg:
 		if msg.id == m.dlg.id && m.dlg.kind != dNone && len(m.dlg.lines) > 0 {
 			m.dlg.lines[len(m.dlg.lines)-1] = fmt.Sprintf("Taille : %s, %s", human(msg.size), plural(msg.files, "fichier"))
 		}
 	case dupDoneMsg:
 		m.dupDone(msg)
+	case dupStaleMsg:
+		msg.s.drop(msg.out)
 	case adminMsg:
 		return m, m.adminDone(msg)
 	case execMsg:

@@ -118,13 +118,69 @@ func TestDupsAlias(t *testing.T) {
 	}
 	want(t, a, big("a"))
 	noParts(t, d)
+	if fatal, err := probe(a, d+"/vue/a"); fatal || err != errSameFile {
+		t.Fatal(fatal, err)
+	}
+	want(t, a, big("a"))
 	// Avec un vrai second exemplaire, la suppression est permise.
-	b := put(t, d+"/b", big("a"))
+	b := put(t, d+"/b"+strings.Repeat("é", 120), big("a"))
+	if fatal, err := probe(b, a); fatal || err != nil { // nom très long
+		t.Fatal(err)
+	}
 	os.Chtimes(b, fi.ModTime(), fi.ModTime())
 	s.Groups[0] = append(s.Groups[0], mk(b, false))
 	clear(t, do(&Job{Kind: KDelete, Sources: []string{a}, guard: s.guard()}))
 	gone(t, a)
 	want(t, b, big("a"))
+}
+
+// Un dossier remplacé par un lien après la recherche, sur un disque local.
+func TestDupsSwapped(t *testing.T) {
+	d := t.TempDir()
+	a, b := put(t, d+"/A/film", big("a")), put(t, d+"/B/film", big("a"))
+	fi, _ := os.Stat(b)
+	os.Chtimes(a, fi.ModTime(), fi.ModTime())
+	s := search(false, d)
+	s.markAll()
+	src, _ := s.marked()
+	os.RemoveAll(d + "/A")
+	os.Symlink(d+"/B", d+"/A")
+	if st := do(&Job{Kind: KDelete, Sources: src, guard: s.guard()}); len(st.Errors) != 1 {
+		t.Fatal("suppression du seul exemplaire")
+	}
+	want(t, b, big("a"))
+}
+
+func TestDupsRoots(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/x/1", big("a"))
+	put(t, d+"/x/2", big("a"))
+	os.Symlink(d+"/x", d+"/lien")
+	m := newModel(d, d)
+	m.sel.add(d+"/lien", Entry{Name: "lien", Dir: true, Link: true})
+	m.dups()
+	first := m.dup
+	m.Update(first.run())
+	if len(first.Groups) != 1 {
+		t.Fatal("lien coché non suivi")
+	}
+	for _, p := range []string{d, d + "/x", d + "/lien"} {
+		m.p[0].Path = p
+		if m.dups(); m.dup != first {
+			t.Fatal("résultats perdus depuis " + p)
+		}
+	}
+	if m.dupKey("r"); m.dup == first || m.dup.Roots[0] != d+"/lien" {
+		t.Fatal(m.dup.Roots)
+	}
+	// Le dossier coché a disparu.
+	m.dup = nil
+	m.sel = Selection{d + "/parti": Entry{Name: "parti", Dir: true}}
+	m.dups()
+	m.View()
+	if m.dup.Roots[0] != m.cur().Path {
+		t.Fatal(m.dup.Roots)
+	}
 }
 
 func TestDupsTrash(t *testing.T) {

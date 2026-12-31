@@ -73,6 +73,8 @@ type dupStatus struct {
 
 type DupSearch struct {
 	Roots   []string
+	from    string   // dossier affiché au lancement
+	real    []string // Roots sans liens symboliques
 	Groups  []dupGroup
 	Unread  int  // fichiers ou dossiers illisibles
 	Stopped bool // interrompue : résultats incomplets
@@ -95,6 +97,12 @@ type dupDoneMsg struct {
 
 func newDupSearch(roots []string, hidden bool) *DupSearch {
 	s := &DupSearch{Roots: roots, hidden: hidden, Running: true}
+	for _, r := range roots {
+		if p, err := filepath.EvalSymlinks(r); err == nil {
+			r = p
+		}
+		s.real = append(s.real, r)
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s
 }
@@ -157,10 +165,7 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 	out := map[int64][]*dupFile{}
 	seen := map[[2]uint64]bool{}
 	mounts := map[uint64]int64{} // type de chaque système de fichiers
-	for _, root := range s.Roots {
-		if r, err := filepath.EvalSymlinks(root); err == nil {
-			root = r
-		}
+	for _, root := range s.real {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if s.ctx.Err() != nil {
 				return s.ctx.Err()
@@ -233,11 +238,11 @@ func fsType(p string) int64 {
 
 // trueInodes dit si p est sur un disque local ordinaire, où deux fichiers
 // distincts ont toujours des numéros distincts. Ce n'est pas garanti sur un
-// partage réseau, un regroupement de disques ou une superposition.
+// partage réseau, un regroupement de disques, une superposition ou une clé FAT.
 var trueInodes = func(p string) bool {
 	switch fsType(p) {
 	case unix.EXT4_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.TMPFS_MAGIC,
-		unix.F2FS_SUPER_MAGIC, unix.EXFAT_SUPER_MAGIC, unix.MSDOS_SUPER_MAGIC, 0x2fc12fc1: // ZFS
+		unix.F2FS_SUPER_MAGIC, 0x2fc12fc1: // ZFS
 		return true
 	}
 	return false
@@ -345,12 +350,28 @@ func (s *DupSearch) whole(f *dupFile) (d digest, err error) {
 }
 
 // refresh oublie ce qui a disparu ou changé depuis la recherche.
-func (s *DupSearch) refresh() {
+func (s *DupSearch) refresh() { s.drop(stale(s.files())) }
+
+func stale(files []*dupFile) map[*dupFile]bool {
+	out := map[*dupFile]bool{}
+	for _, f := range files {
+		if !f.same() {
+			out[f] = true
+		}
+	}
+	return out
+}
+
+func (s *DupSearch) drop(out map[*dupFile]bool) {
+	var cur *dupFile
+	if fs := s.files(); s.cursor < len(fs) {
+		cur = fs[s.cursor]
+	}
 	var gs []dupGroup
 	for _, g := range s.Groups {
 		var k dupGroup
 		for _, f := range g {
-			if f.same() {
+			if !out[f] {
 				k = append(k, f)
 			}
 		}
@@ -362,7 +383,24 @@ func (s *DupSearch) refresh() {
 		}
 	}
 	s.Groups = gs
-	s.cursor = max(0, min(s.cursor, len(s.files())-1))
+	fs := s.files()
+	for i, f := range fs {
+		if f == cur {
+			s.cursor = i
+		}
+	}
+	s.cursor = max(0, min(s.cursor, len(fs)-1))
+}
+
+type dupStaleMsg struct {
+	s   *DupSearch
+	out map[*dupFile]bool
+}
+
+// check relit l'état des fichiers trouvés sans bloquer l'affichage.
+func (s *DupSearch) check() tea.Cmd {
+	files := s.files()
+	return func() tea.Msg { return dupStaleMsg{s, stale(files)} }
 }
 
 // full dit si tous les exemplaires sont cochés, ce qui ne doit jamais arriver.
@@ -453,62 +491,90 @@ func (s *DupSearch) guard() func(string) error {
 		if !ok || !x.f.same() {
 			return errors.New("modifié depuis la recherche, laissé en place")
 		}
-		err := errors.New("l'autre exemplaire a changé ou disparu, laissé en place")
+		// Un dossier remplacé depuis par un lien peut mener deux chemins au même
+		// fichier, d'où la comparaison refaite ici.
+		me, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		err = errors.New("l'autre exemplaire a changé ou disparu, laissé en place")
 		for _, k := range x.keep {
-			if !k.same() {
+			sure := make(chan bool, 1)
+			if e := timely(func() error {
+				fi, e := os.Stat(k.Path)
+				if e != nil {
+					return e
+				}
+				if !k.same() {
+					return errors.New("l'autre exemplaire a changé, laissé en place")
+				}
+				if os.SameFile(me, fi) {
+					return errSameFile
+				}
+				sure <- trueInodes(k.Path)
+				return nil
+			}); e != nil {
+				err = e
 				continue
 			}
-			if trueInodes(p) && trueInodes(k.Path) {
-				return nil // la recherche a déjà écarté les numéros identiques
-			}
-			same, e := aliased(p, k.Path)
-			if e != nil {
-				return e
-			}
-			if !same {
+			if <-sure && trueInodes(p) {
 				return nil
 			}
-			err = errors.New("c'est le même fichier que l'autre exemplaire, laissé en place")
+			fatal, e := probe(p, k.Path)
+			if e == nil || fatal {
+				return e
+			}
+			err = e
 		}
 		return err
 	}
 }
 
-// aliased dit si p et keep sont un seul fichier vu par deux chemins : renommer
-// l'un un instant ferait alors disparaître l'autre. Le nom provisoire reste
-// lisible, au cas où la machine s'arrêterait à ce moment-là.
-func aliased(p, keep string) (bool, error) {
+var errSameFile = errors.New("c'est le même fichier que l'autre exemplaire, laissé en place")
+
+// timely n'attend pas sans fin un serveur qui ne répond plus.
+func timely(f func() error) error {
+	c := make(chan error, 1)
+	go func() { c <- f() }()
+	select {
+	case err := <-c:
+		return err
+	case <-time.After(10 * time.Second):
+		return errors.New("l'autre exemplaire ne répond pas, laissé en place")
+	}
+}
+
+// probe vérifie que p et keep ne sont pas un seul fichier vu par deux chemins :
+// renommer l'un un instant ferait alors disparaître l'autre. Le nom provisoire
+// reste lisible, au cas où la machine s'arrêterait à ce moment-là. Une erreur
+// fatale concerne p : inutile d'essayer un autre exemplaire.
+func probe(p, keep string) (fatal bool, err error) {
 	// Ouvrir plutôt que consulter : un disque réseau peut répondre de mémoire.
-	// Et ne pas attendre sans fin un serveur qui ne répond plus.
 	open := func() error {
-		c := make(chan error, 1)
-		go func() {
-			r, err := openDup(keep)
-			if err == nil {
-				r.Close()
-			}
-			c <- err
-		}()
-		select {
-		case err := <-c:
-			return err
-		case <-time.After(10 * time.Second):
-			return errors.New("l'autre exemplaire ne répond pas, laissé en place")
+		r, err := openDup(keep)
+		if err == nil {
+			r.Close()
 		}
+		return err
 	}
-	if err := open(); err != nil {
+	if err := timely(open); err != nil {
 		return false, err
 	}
-	tmp := p + ".filou-verif"
+	const mark = ".filou-verif"
+	name := filepath.Base(p)
+	if n := 255 - len(mark); len(name) > n { // limite des systèmes de fichiers
+		name = strings.ToValidUTF8(name[:n], "")
+	}
+	tmp := filepath.Join(filepath.Dir(p), name+mark)
 	if err := renameNoReplace(p, tmp); err != nil {
-		return false, err
+		return true, err
 	}
-	err := open()
+	err = timely(open)
 	if e := renameNoReplace(tmp, p); e != nil {
-		return false, fmt.Errorf("renommé en « %s » : %w", filepath.Base(tmp), e)
+		return true, fmt.Errorf("renommé en « %s » : %w", filepath.Base(tmp), e)
 	}
 	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+		err = errSameFile
 	}
 	return false, err
 }
@@ -519,19 +585,23 @@ func (m *Model) searching() bool { return m.dup != nil && m.dup.Running }
 
 // dups ouvre la recherche en cours ou les derniers résultats, sinon en lance une.
 func (m *Model) dups() tea.Cmd {
-	if m.dup != nil && !m.dup.Running {
-		m.dup.refresh()
-	}
 	if m.searching() || m.dup != nil && len(m.dup.Groups) > 0 && !m.dirChecked() && m.dup.covers(m.cur().Path) {
 		m.open(Dialog{kind: dDup, title: "Fichiers en double"})
-		return nil
+		if m.dup.Running {
+			return nil
+		}
+		return m.dup.check()
 	}
 	return m.newDups()
 }
 
-// covers dit si dir fait partie des dossiers fouillés.
+// covers dit si dir fait partie des dossiers fouillés, ou si la recherche a été
+// lancée de là.
 func (s *DupSearch) covers(dir string) bool {
-	for _, r := range s.Roots {
+	if dir == s.from {
+		return true
+	}
+	for _, r := range append(s.real[:len(s.real):len(s.real)], s.Roots...) {
 		if dir == r || strings.HasPrefix(dir, withSlash(r)) {
 			return true
 		}
@@ -553,12 +623,19 @@ func (m *Model) dirChecked() bool {
 func (m *Model) newDups() tea.Cmd {
 	roots := []string{m.cur().Path}
 	if m.dirChecked() {
-		roots = m.sel.paths()
+		if ps := m.sel.paths(); len(ps) > 0 { // les dossiers ont pu disparaître
+			roots = ps
+		}
 		// Ces coches ont servi : les garder ferait courir le risque de
 		// supprimer les dossiers entiers ensuite.
 		m.sel = Selection{}
 	}
+	return m.search(roots, m.cur().Path)
+}
+
+func (m *Model) search(roots []string, from string) tea.Cmd {
 	m.dup = newDupSearch(roots, m.cur().Hidden)
+	m.dup.from = from
 	m.status = ""
 	m.open(Dialog{kind: dDup, title: "Fichiers en double"})
 	return tea.Batch(m.dup.run, m.startTick())
@@ -593,6 +670,11 @@ func (m *Model) dupKey(k string) tea.Cmd {
 		}
 		return nil
 	case "r":
+		if !s.Running {
+			return m.search(s.Roots, s.from)
+		}
+		return nil
+	case "n":
 		if !s.Running {
 			return m.newDups()
 		}
@@ -711,7 +793,7 @@ func (m *Model) dupLines(in int) (l []string, keys string) {
 		note += " · " + plural(s.Unread, "élément illisible")
 	}
 	if len(s.Groups) == 0 {
-		return append(l, "", fit("Aucun fichier en double de plus de 1 Mo"+note+".", in)), "r relancer ici   Échap fermer"
+		return append(l, "", fit("Aucun fichier en double de plus de 1 Mo"+note+".", in)), "r relancer   n chercher ici   Échap fermer"
 	}
 	paths, gain := s.marked()
 	sum := fmt.Sprintf("%s en double, %s à récupérer", plural(len(s.Groups), "fichier"), human(s.gain()))
@@ -733,7 +815,7 @@ func (m *Model) dupLines(in int) (l []string, keys string) {
 				tail = "  lié ailleurs"
 			}
 			p := clean(tilde(f.Path))
-			if r, ok := strings.CutPrefix(f.Path, withSlash(s.Roots[0])); ok && len(s.Roots) == 1 {
+			if r, ok := strings.CutPrefix(f.Path, withSlash(s.real[0])); ok && len(s.Roots) == 1 {
 				p = clean(r)
 			}
 			t := "  " + chk + fitLeft(p, in-4-ansi.StringWidth(tail))
@@ -754,8 +836,8 @@ func (m *Model) dupLines(in int) (l []string, keys string) {
 	top := max(0, min(at-rows/2, len(body)-rows))
 	l = append(l, body[top:min(len(body), top+rows)]...)
 	keys = "Espace cocher  a tous sauf un  d corbeille  D supprimer  Entrée y aller"
-	if in >= 85 {
-		keys += "  r relancer"
+	if in >= 100 {
+		keys += "  r relancer  n chercher ici"
 	}
 	return l, keys
 }
