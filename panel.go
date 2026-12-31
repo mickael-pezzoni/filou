@@ -20,6 +20,7 @@ type Entry struct {
 	Name  string
 	Dir   bool // dossier, ou lien vers un dossier
 	Link  bool
+	Exec  bool
 	Size  int64
 	Mtime time.Time
 }
@@ -82,7 +83,7 @@ func (p *Panel) load(side int, path, focus string, climb bool) tea.Cmd {
 				if err != nil {
 					continue
 				}
-				e := Entry{Name: d.Name(), Dir: fi.IsDir(), Size: fi.Size(), Mtime: fi.ModTime()}
+				e := Entry{Name: d.Name(), Dir: fi.IsDir(), Size: fi.Size(), Mtime: fi.ModTime(), Exec: fi.Mode().IsRegular() && fi.Mode()&0o111 != 0}
 				if fi.Mode()&fs.ModeSymlink != 0 {
 					e.Link = true
 					if t, err := os.Stat(filepath.Join(m.path, e.Name)); err == nil {

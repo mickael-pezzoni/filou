@@ -99,7 +99,7 @@ func (m *Model) cur() *Panel   { return m.p[m.act] }
 func (m *Model) other() *Panel { return m.p[1-m.act] }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll(), m.pluginTick())
+	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll(), m.pluginTick(), tea.RequestBackgroundColor)
 }
 
 func (m *Model) waitJob() tea.Cmd { return func() tea.Msg { return jobDoneMsg{<-m.q.done} } }
@@ -137,6 +137,8 @@ func (m *Model) start(j *Job) tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		setTheme(msg.IsDark())
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 	case loadedMsg:

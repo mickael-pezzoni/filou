@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -9,25 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-)
-
-var (
-	cAccent = lipgloss.Color("39")
-	cMark   = lipgloss.Color("214")
-	cDim    = lipgloss.Color("244")
-	cBad    = lipgloss.Color("203")
-	cGood   = lipgloss.Color("78")
-
-	sDim    = lipgloss.NewStyle().Foreground(cDim)
-	sDir    = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
-	sMark   = lipgloss.NewStyle().Foreground(cMark).Bold(true)
-	sCursor = lipgloss.NewStyle().Background(cAccent).Foreground(lipgloss.Color("16")).Bold(true)
-	sCurMk  = sCursor.Background(cMark)
-	sIdle   = lipgloss.NewStyle().Underline(true)
-	sBad    = lipgloss.NewStyle().Foreground(cBad).Bold(true)
-	sGood   = lipgloss.NewStyle().Foreground(cGood)
-	sKey    = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("250"))
-	sTitle  = lipgloss.NewStyle().Bold(true)
 )
 
 var helpLines = []string{
@@ -85,7 +67,7 @@ func fitLeft(s string, w int) string {
 	return s
 }
 
-func (m *Model) listHeight() int { return max(1, m.h-7) }
+func (m *Model) listHeight() int { return max(1, m.h-6) }
 func (m *Model) textRows() int   { return max(1, m.h-8) }
 
 func (m *Model) View() tea.View {
@@ -116,16 +98,29 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-// selLine rappelle en permanence ce qui est sélectionné, tous dossiers confondus.
+// selLine rappelle en permanence ce qui est sélectionné, tous dossiers
+// confondus. Pendant une opération, le dernier message s'affiche à sa droite.
 func (m *Model) selLine() string {
-	if len(m.sel) == 0 {
-		return fit(sDim.Render(" Aucune sélection"), m.w)
+	s := sDim.Render(" Aucune sélection")
+	if len(m.sel) > 0 {
+		n, more, _ := strings.Cut(m.sel.summary(m.sizes), ", ")
+		s = chip(n, cMark) + sMark.UnsetBold().Render("  "+more)
 	}
-	t := " ✓ " + m.sel.summary(m.sizes)
-	if k := "   v voir   Échap vider"; ansi.StringWidth(t+k) <= m.w {
-		return fit(sMark.Render(t)+sDim.Render(k), m.w)
+	if len(m.jobs) > 0 && m.status != "" {
+		s += "   " + m.message()
+	} else if len(m.sel) > 0 {
+		if k := "    v voir   Échap vider"; ansi.StringWidth(s+k) <= m.w {
+			s += sDim.Render(k)
+		}
 	}
-	return fit(sMark.Render(t), m.w)
+	return fit(s, m.w)
+}
+
+func (m *Model) message() string {
+	if m.bad {
+		return sBad.Render(m.status)
+	}
+	return sGood.Render(m.status)
 }
 
 func (m *Model) panel(side, w int) string {
@@ -139,20 +134,25 @@ func (m *Model) panel(side, w int) string {
 	}
 	p.Top = max(0, min(p.Top, len(p.View)-rows))
 
-	border, title := sDim, sDim
+	border, title := sLine, sDim.Bold(true)
 	if active {
 		border, title = lipgloss.NewStyle().Foreground(cAccent), sDir
 	}
-	head := " " + fitLeft(clean(p.Path), in-4) + " "
+	// Seul le dossier courant ressort dans le chemin.
+	head := fitLeft(clean(tilde(p.Path)), in-4)
+	cutAt := 0
+	if i := strings.LastIndex(head, "/"); i < len(head)-1 {
+		cutAt = i + 1
+	}
 	var b strings.Builder
-	b.WriteString(border.Render("╭─") + title.Render(head) + border.Render(strings.Repeat("─", max(0, in-1-ansi.StringWidth(head)))+"╮") + "\n")
+	b.WriteString(border.Render("╭─ ") + sDim.Render(head[:cutAt]) + title.Render(head[cutAt:]) + border.Render(" "+strings.Repeat("─", max(0, in-3-ansi.StringWidth(head)))+"╮") + "\n")
 	bar := border.Render("│")
 
 	dateW := 0
 	if in >= 52 {
 		dateW = 12
 	}
-	nameW := in - 3 - 9 - dateW
+	nameW := in - 6 - 9 - dateW
 	badgeW := m.badgeWidth(p)
 	if nameW-badgeW < 12 {
 		badgeW = 0
@@ -160,19 +160,20 @@ func (m *Model) panel(side, w int) string {
 	nameW -= badgeW
 	arrow := func(s SortMode, t string) string {
 		if p.Sort == s {
-			return t + "↓"
+			return t + " ↓"
 		}
 		return t
 	}
-	h := "  " + fit(arrow(ByName, "Nom"), nameW+badgeW) + padLeft(arrow(BySize, "Taille"), 9)
+	h := "     " + fit(arrow(ByName, "Nom"), nameW+badgeW) + padLeft(arrow(BySize, "Taille"), 9)
 	if p.Sort == ByExt {
-		h = "  " + fit("Nom (par type)", nameW+badgeW) + padLeft("Taille", 9)
+		h = "     " + fit("Nom (par type)", nameW+badgeW) + padLeft("Taille", 9)
 	}
 	if dateW > 0 {
 		h += padLeft(arrow(ByDate, "Modifié"), dateW)
 	}
 	b.WriteString(bar + sDim.Render(fit(h, in)) + bar + "\n")
 	_, inside := m.sel.cover(p.Path)
+	now := time.Now()
 	for i := 0; i < rows; i++ {
 		n := p.Top + i
 		line := strings.Repeat(" ", in)
@@ -187,45 +188,20 @@ func (m *Model) panel(side, w int) string {
 			e := p.View[n]
 			_, mk := m.sel[filepath.Join(p.Path, e.Name)]
 			mk = mk || inside
-			pre, name, size := "  ", clean(e.Name), m.sizes.text(filepath.Join(p.Path, e.Name), e)
-			if mk {
-				pre = "✓ "
-			}
-			if e.Dir {
-				name += "/"
-			}
+			name, size := clean(e.Name), m.sizes.text(filepath.Join(p.Path, e.Name), e)
 			if e.Link {
 				name += " →"
 			}
-			left := pre + fit(name, nameW)
 			mark, _ := m.badge(p.Path, e.Name)
 			badge := ""
 			if badgeW > 0 {
 				badge = padLeft(ansi.Truncate(mark.Badge, badgeW-1, "…"), badgeW)
 			}
-			right := padLeft(size, 9)
+			date := ""
 			if dateW > 0 {
-				right += padLeft(shortDate(e.Mtime), dateW)
+				date = padLeft(shortDate(e.Mtime, now), dateW)
 			}
-			right += " "
-			switch {
-			case active && n == p.Cursor && mk:
-				line = sCurMk.Render(left + badge + right)
-			case active && n == p.Cursor:
-				line = sCursor.Render(left + badge + right)
-			default:
-				st := lipgloss.NewStyle()
-				if e.Dir {
-					st = sDir
-				}
-				if mk {
-					st = sMark
-				}
-				if n == p.Cursor {
-					st = st.Inherit(sIdle)
-				}
-				line = st.Render(left) + mark.style().Render(badge) + sDim.Render(right)
-			}
+			line = row(e, name, badge, mark.style(), padLeft(size, 9), date, nameW, mk, n == p.Cursor, active)
 		}
 		b.WriteString(bar + line + bar + "\n")
 	}
@@ -243,37 +219,94 @@ func (m *Model) panel(side, w int) string {
 			here++
 		}
 	}
+	foot = sDim.Render(foot)
 	if here > 0 {
-		foot += fmt.Sprintf(" · %d ✓ ici", here)
+		foot += sMark.Render(fmt.Sprintf("  %d ✓", here))
 	}
 	if p.Filter != "" {
-		foot += " · filtre : " + clean(p.Filter)
+		foot += sDim.Render(" · filtre : " + clean(p.Filter))
 	}
 	foot += " "
-	free := ""
+	free, bar2 := "", ""
 	if p.Total > 0 {
 		free = " " + human(int64(p.Free)) + " libres "
+		if n := min(10, in-4-ansi.StringWidth(foot+free)); n >= 5 {
+			used := 1 - float64(p.Free)/float64(p.Total)
+			c := cGood
+			if used >= 0.95 {
+				c = cBad
+			} else if used >= 0.8 {
+				c = cMark
+			}
+			bar2 = " " + gauge(used, n, c)
+		}
 	}
-	foot = ansi.Truncate(foot, max(0, in-3-ansi.StringWidth(free)), "… ")
-	fs := sDim
-	if here > 0 {
-		fs = sMark
-	}
-	gap := max(0, in-2-ansi.StringWidth(foot)-ansi.StringWidth(free))
-	b.WriteString(border.Render("╰─") + fs.Render(foot) + border.Render(strings.Repeat("─", gap)) + sDim.Render(free) + border.Render("─╯"))
+	right := bar2 + sDim.Render(free)
+	foot = ansi.Truncate(foot, max(0, in-3-ansi.StringWidth(right)), "… ")
+	gap := max(0, in-2-ansi.StringWidth(foot)-ansi.StringWidth(right))
+	b.WriteString(border.Render("╰─") + foot + border.Render(strings.Repeat("─", gap)) + right + border.Render("─╯"))
 	return b.String()
 }
 
 func padLeft(s string, w int) string { return strings.Repeat(" ", max(0, w-ansi.StringWidth(s))) + s }
 
-func shortDate(t time.Time) string {
-	if time.Since(t) < 300*24*time.Hour && time.Until(t) < 24*time.Hour {
-		return t.Format("02/01 15:04")
+// row dessine une ligne : repère du curseur, coche, symbole, nom,
+// badge de plugin, taille, date.
+func row(e Entry, name, badge string, badgeSt lipgloss.Style, size, date string, nameW int, mark, cursor, active bool) string {
+	base := lipgloss.NewStyle()
+	if !active {
+		base = base.Faint(true)
 	}
-	return t.Format("02/01/2006")
+	switch {
+	case cursor && active:
+		base = base.Background(cCurBg)
+	case mark:
+		base = base.Background(cMarkBg)
+	}
+	k := kindOf(e)
+	icon := base.Foreground(kindColor[k])
+	text, dim, big := icon, base.Foreground(cDim), base.Foreground(cBig)
+	if k == kDir {
+		text = text.Bold(true)
+	}
+	if cursor && active {
+		text, dim = base.Foreground(cText).Bold(true), base.Foreground(cText)
+	}
+	if cursor && active {
+		badgeSt = text
+	} else {
+		badgeSt = badgeSt.Inherit(base)
+	}
+	cur, chk := " ", "  "
+	if cursor {
+		cur = "▌"
+	}
+	if mark {
+		chk = "✓ "
+	}
+	if !strings.HasSuffix(size, " Go") && !strings.HasSuffix(size, " To") && !strings.HasSuffix(size, " Po") {
+		big = dim
+	}
+	return base.Foreground(cAccent).Render(cur) + base.Foreground(cMark).Bold(true).Render(chk) +
+		icon.Render(kindIcon[k]+" ") + text.Render(fit(name, nameW)) + badgeSt.Render(badge) + big.Render(size) + dim.Render(date+" ")
 }
 
-// statusLine occupe deux lignes : progression, puis dernier message.
+// tilde abrège le dossier personnel.
+func tilde(p string) string {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "/" || h == "" {
+		return p
+	}
+	if p == h {
+		return "~"
+	}
+	if r, ok := strings.CutPrefix(p, withSlash(h)); ok {
+		return "~/" + r
+	}
+	return p
+}
+
+// statusLine montre l'opération en cours, sinon le dernier message.
 func (m *Model) statusLine() string {
 	var run *Job
 	var st Status
@@ -283,48 +316,43 @@ func (m *Model) statusLine() string {
 			run, st = j, s
 		}
 	}
-	prog := ""
-	if run != nil {
-		prog = verbs[run.Kind][0]
-		if !st.Running {
-			prog += " : en attente"
-		} else if st.Total > 0 {
-			f := min(1, float64(st.Bytes)/float64(st.Total))
-			n := max(8, min(30, m.w/4))
-			full := int(f * float64(n))
-			prog += " " + sGood.Render(strings.Repeat("█", full)) + sDim.Render(strings.Repeat("░", n-full)) + fmt.Sprintf(" %d %%", int(f*100))
-			if el := time.Since(st.Start).Seconds(); el > 1 && st.Bytes > 0 {
-				sp := float64(st.Bytes) / el
-				prog += fmt.Sprintf("  %s/s", human(int64(sp)))
-				left := time.Duration(max(0, float64(st.Total-st.Bytes))/sp) * time.Second
-				prog += "  reste " + left.Round(time.Second).String()
-			}
-		}
-		if len(m.jobs) > 1 {
-			prog += fmt.Sprintf("  (+%d en file)", len(m.jobs)-1)
-		}
-		prog += "  " + clean(st.File)
+	if run == nil {
+		return fit(" "+m.message(), m.w)
 	}
-	s := m.status
-	if m.bad {
-		s = sBad.Render(s)
-	} else {
-		s = sGood.Render(s)
+	s := chip(verbs[run.Kind][0], cGood) + "  "
+	file, info := clean(st.File), ""
+	if !st.Running {
+		info = "en attente"
+	} else if st.Total > 0 {
+		f := min(1, float64(st.Bytes)/float64(st.Total))
+		info = gauge(f, max(8, min(40, m.w/3)), cGood) + sTitle.Render(fmt.Sprintf("  %d %%", int(f*100)))
+		if el := time.Since(st.Start).Seconds(); el > 1 && st.Bytes > 0 {
+			sp := float64(st.Bytes) / el
+			left := time.Duration(max(0, float64(st.Total-st.Bytes))/sp) * time.Second
+			info += sDim.Render(fmt.Sprintf("  %s/s  reste %s", human(int64(sp)), left.Round(time.Second)))
+		}
 	}
-	return fit(prog, m.w) + "\n" + fit(s, m.w)
+	if len(m.jobs) > 1 {
+		info += sDim.Render(fmt.Sprintf("  (+%d en file)", len(m.jobs)-1))
+	}
+	// Le nom du fichier prend la place qui reste, sans chasser l'avancement.
+	if room := m.w - ansi.StringWidth(s+info) - 2; file != "" && room >= 8 {
+		s += ansi.Truncate(file, room, "…") + "  "
+	}
+	return fit(s+info, m.w)
 }
 
 func (m *Model) hints() string {
 	h := []string{"Espace", "cocher", "c", "copier", "m", "déplacer", "d", "corbeille", "r", "renommer", "/", "filtrer", "u", "annuler", "?", "aide", "q", "quitter"}
-	s := ""
+	s := " "
 	for i := 0; i < len(h); i += 2 {
-		n := sKey.Render(" "+h[i]+" ") + " " + h[i+1] + "  "
+		n := sKey.Render(h[i]) + " " + sDim.Render(h[i+1])
 		if ansi.StringWidth(s)+ansi.StringWidth(n) > m.w {
 			break
 		}
-		s += n
+		s += n + "   "
 	}
-	return fit(s, m.w)
+	return fit(strings.TrimRight(s, " "), m.w)
 }
 
 func (m *Model) dialog() string {
