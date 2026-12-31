@@ -90,13 +90,14 @@ type Model struct {
 	bad      bool
 	ticking  bool
 	plugins  []*Plugin
-	denied   []string   // refusés faute de droits, à reprendre avec S
-	dup      *DupSearch // recherche de doublons en cours ou finie
-	userFavs string     // en administrateur : favoris de l'utilisateur
+	every    time.Duration // entre deux mises à jour des plugins
+	denied   []string      // refusés faute de droits, à reprendre avec S
+	userFavs string        // en administrateur : favoris de l'utilisateur
+	dup      *DupSearch    // recherche de doublons en cours ou finie
 }
 
 func newModel(l, r string) *Model {
-	m := &Model{q: NewJobs(), sel: Selection{}, sizes: newSizes(), w: 80, h: 24}
+	m := &Model{q: NewJobs(), sel: Selection{}, sizes: newSizes(), every: pluginEvery, w: 80, h: 24}
 	for i, d := range []string{l, r} {
 		m.p[i] = &Panel{Path: d, sizes: m.sizes}
 	}
@@ -216,7 +217,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case resultMsg:
 		m.gotResult(msg)
 	case pluginTickMsg:
-		return m, tea.Batch(m.pluginTick(), m.askPlugins(m.p[0].Path, m.p[1].Path))
+		return m, tea.Batch(m.pluginTick(), m.refreshPlugins(time.Now()))
 	case dirSizeMsg:
 		if m.sizes.done(msg) {
 			for _, p := range m.p {

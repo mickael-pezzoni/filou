@@ -2,7 +2,7 @@
 
 Un plugin est un programme exécutable, dans n'importe quel langage, placé dans `~/.config/filou/plugins/`. `filou` le détecte au démarrage.
 
-`filou` le lance avec un seul argument, le dossier affiché, en y entrant puis toutes les 10 secondes. Le plugin répond sur sa sortie standard par un tableau JSON :
+`filou` le lance avec un seul argument, le dossier affiché, en y entrant puis toutes les 2 secondes (réglable, voir le README). Le plugin répond sur sa sortie standard par un tableau JSON :
 
     [{"name": "film.mkv", "badge": "73 %", "color": "yellow", "info": "en téléchargement"}]
 
@@ -14,8 +14,8 @@ Un plugin est un programme exécutable, dans n'importe quel langage, placé dans
 | `info` | détail affiché dans les infos (Entrée sur un fichier) |
 
 - Rien à dire : réponds `[]`, ou rien du tout.
-- En cas d'erreur, écris une ligne sur la sortie d'erreur et termine avec un code différent de 0 : `filou` l'affiche une fois.
-- Au-delà de 8 secondes, le plugin est arrêté.
+- En cas d'erreur, écris une ligne sur la sortie d'erreur et termine avec un code différent de 0 : `filou` l'affiche une fois, et l'efface dès que le plugin répond de nouveau.
+- Au-delà de 20 secondes, le plugin est arrêté. Il l'est aussi si tu quittes le dossier avant sa réponse. Un plugin lent est rappelé moins souvent.
 - Un plugin tourne avec tes droits : n'installe que ceux en qui tu as confiance.
 
 ## Proposer des actions (facultatif)

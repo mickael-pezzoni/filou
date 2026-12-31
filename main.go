@@ -68,6 +68,10 @@ func main() {
 	}
 	m := newModel(dirs[0], dirs[1])
 	m.plugins = findPlugins(pluginDir())
+	every, err := readEvery(filepath.Join(filepath.Dir(pluginDir()), "reglages"))
+	if m.every = every; err != nil {
+		m.warn(err.Error())
+	}
 	run(m)
 }
 
