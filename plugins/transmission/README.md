@@ -2,6 +2,8 @@
 
 Affiche à côté de chaque torrent `complet` ou son avancement (`73 %`), y compris fichier par fichier dans le dossier d'un torrent. Rouge : en pause ou en erreur.
 
+`orphelin` signale ce qui se trouve dans un dossier de téléchargement mais n'appartient plus à aucun torrent. Cela ne dit pas si le fichier sert ailleurs (Jellyfin, par exemple). Dans le doute, rien n'est signalé : fichier caché, même nom qu'un torrent situé ailleurs, ou liste de torrents vide.
+
 ## Installer
 
 Sur la machine où tourne `filou` (remplace `amd64` par `arm64` si besoin) :

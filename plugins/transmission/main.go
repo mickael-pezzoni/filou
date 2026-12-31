@@ -239,7 +239,7 @@ func initConf(file string) error {
 
 // check aide à régler la configuration : connexion, puis dossiers.
 func check(c *Client) error {
-	ts, extra, err := c.torrents()
+	ts, home, extra, err := c.torrents()
 	if err != nil {
 		return err
 	}
@@ -251,8 +251,10 @@ func check(c *Client) error {
 		dirs[path.Clean(t.DownloadDir)]++
 	}
 	fmt.Printf("Connecté à %s\n%d torrents, dont %d complets\n\nDossiers :\n", c.conf.URL, len(ts), done)
-	if extra != "" {
-		dirs[extra] += 0
+	for _, d := range []string{home, extra} {
+		if d != "" {
+			dirs[d] += 0
+		}
 	}
 	var names []string
 	for d := range dirs {
@@ -358,23 +360,25 @@ func (c *Client) get(fields []string, ids []int) ([]Torrent, error) {
 	return r.Torrents, err
 }
 
-// torrents donne la liste, et le dossier des téléchargements en cours s'il
-// est distinct.
-func (c *Client) torrents() ([]Torrent, string, error) {
+// torrents donne la liste, le dossier de téléchargement par défaut, et celui
+// des téléchargements en cours s'il est distinct.
+func (c *Client) torrents() (ts []Torrent, home, extra string, err error) {
 	var s struct {
-		Dir string `json:"incomplete-dir"`
-		On  bool   `json:"incomplete-dir-enabled"`
+		Home string `json:"download-dir"`
+		Dir  string `json:"incomplete-dir"`
+		On   bool   `json:"incomplete-dir-enabled"`
 	}
-	if err := c.call("session-get", map[string]any{"fields": []string{"incomplete-dir", "incomplete-dir-enabled"}}, &s); err != nil {
-		return nil, "", err
+	if err := c.call("session-get", map[string]any{"fields": []string{"download-dir", "incomplete-dir", "incomplete-dir-enabled"}}, &s); err != nil {
+		return nil, "", "", err
 	}
-	if !s.On || s.Dir == "" {
-		s.Dir = ""
-	} else {
-		s.Dir = path.Clean(s.Dir)
+	if s.On && s.Dir != "" {
+		extra = path.Clean(s.Dir)
 	}
-	ts, err := c.get([]string{"id", "name", "downloadDir", "status", "error", "errorString", "leftUntilDone", "sizeWhenDone", "metadataPercentComplete"}, nil)
-	return ts, s.Dir, err
+	if s.Home != "" {
+		home = path.Clean(s.Home)
+	}
+	ts, err = c.get([]string{"id", "name", "downloadDir", "status", "error", "errorString", "leftUntilDone", "sizeWhenDone", "metadataPercentComplete"}, nil)
+	return ts, home, extra, err
 }
 
 // marks décrit les éléments de dir qui viennent d'un torrent.
@@ -386,7 +390,7 @@ func (c *Client) marks(dir string) ([]Mark, error) {
 		return p
 	}
 	dir = real(dir)
-	ts, extra, err := c.torrents()
+	ts, home, extra, err := c.torrents()
 	if err != nil {
 		return nil, err
 	}
@@ -461,12 +465,117 @@ func (c *Client) marks(dir string) ([]Mark, error) {
 			}
 		}
 	}
+	places := []string{}
+	for _, p := range []string{home, extra} {
+		if p != "" {
+			places = append(places, root(p))
+		}
+	}
+	for _, t := range ts {
+		places = append(places, root(t.DownloadDir))
+	}
+	orphans, err := c.orphans(dir, ts, places, out, len(ids) > 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range orphans {
+		out[n] = Mark{Name: n, Badge: "orphelin", Color: "gray", Info: "absent de Transmission"}
+	}
 	l := make([]Mark, 0, len(out))
 	for _, k := range out {
 		l = append(l, k)
 	}
 	sort.Slice(l, func(i, j int) bool { return l[i].Name < l[j].Name })
 	return l, nil
+}
+
+// orphans liste les éléments de dir qu'aucun torrent n'utilise. On s'en sert
+// pour décider de supprimer : dans le doute, un élément n'est pas signalé.
+func (c *Client) orphans(dir string, ts []Torrent, places []string, known map[string]Mark, inside bool) ([]string, error) {
+	// Sans aucun torrent, Transmission vient peut-être de démarrer.
+	if len(ts) == 0 {
+		return nil, nil
+	}
+	// Seulement là où Transmission télécharge, pas dans tout le disque.
+	covered := false
+	for _, p := range places {
+		if _, ok := under(p, dir); ok {
+			covered = true
+		}
+	}
+	names := map[string]bool{}
+	for _, t := range ts {
+		names[t.Name] = true
+	}
+	if !inside {
+		// Dossier d'un torrent que Transmission situe ailleurs : on ne sait pas.
+		for _, part := range strings.Split(dir, "/") {
+			covered = covered && !names[part]
+		}
+	}
+	if !covered {
+		return nil, nil
+	}
+	ds, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil // filou signale déjà les dossiers illisibles
+	}
+	present, cand := map[string]bool{}, []string{}
+	for _, d := range ds {
+		n := d.Name()
+		present[n] = true
+		if _, ok := known[n]; ok || strings.HasPrefix(n, ".") || names[n] || names[strings.TrimSuffix(n, ".part")] {
+			continue
+		}
+		full := path.Join(dir, n)
+		if r, err := filepath.EvalSymlinks(full); err == nil {
+			full = r
+		}
+		// Un dossier qui mène à un emplacement de téléchargement n'est pas orphelin.
+		used := false
+		for _, p := range places {
+			if _, ok := under(full, p); ok {
+				used = true
+				break
+			}
+		}
+		if !used {
+			cand = append(cand, n)
+		}
+	}
+	if len(cand) == 0 {
+		return nil, nil
+	}
+	// Le nom affiché d'un torrent peut différer de celui sur le disque : pour
+	// les torrents introuvables, vérifier avec leurs vrais noms de fichiers.
+	var lost []int
+	for _, t := range ts {
+		if !present[t.Name] && !present[t.Name+".part"] {
+			if _, ok := known[t.Name]; ok {
+				lost = append(lost, t.ID)
+			}
+		}
+	}
+	real := map[string]bool{}
+	if len(lost) > 0 && !inside {
+		full, err := c.get([]string{"id", "files"}, lost)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range full {
+			for _, f := range t.Files {
+				n, _, _ := strings.Cut(f.Name, "/")
+				real[n], real[n+".part"] = true, true
+			}
+		}
+	}
+	var out []string
+	for _, n := range cand {
+		if !real[n] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 // mark décrit une partie d'un torrent (ou le torrent entier).
