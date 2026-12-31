@@ -4,8 +4,12 @@ Gestionnaire de fichiers à deux panneaux pour le terminal Linux, entièrement a
 
 ## Installer
 
-    install -m 755 filou-linux-amd64 ~/.local/bin/filou    # PC ou serveur classique
-    install -m 755 filou-linux-arm64 ~/.local/bin/filou    # Raspberry Pi 64 bits, NAS ARM
+PC ou serveur classique (pour un Raspberry Pi 64 bits ou un NAS ARM, remplace `amd64` par `arm64`) :
+
+    curl -fLo filou https://github.com/mickael-pezzoni/filou/releases/latest/download/filou-linux-amd64
+    sudo install -m 755 filou /usr/local/bin/filou
+
+Puis :
 
     filou [dossier_gauche] [dossier_droit]
 
@@ -33,3 +37,9 @@ Gestionnaire de fichiers à deux panneaux pour le terminal Linux, entièrement a
 ## Compiler
 
     CGO_ENABLED=0 go build -o filou .
+
+## Publier une version
+
+    git tag v0.2.0 && git push origin v0.2.0
+
+GitHub teste, compile et publie les fichiers sur la page des versions.
