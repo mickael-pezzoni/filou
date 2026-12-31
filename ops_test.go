@@ -269,7 +269,7 @@ func TestRename(t *testing.T) {
 	if err != nil || ps[0].To != "/x/1x2.srt" {
 		t.Fatal(ps, err)
 	}
-	ps, err = PlanRename([]string{"/x/q.mkv", "/x/w.mkv"}, no, "", "Ep {n}", false)
+	ps, err = PlanRename([]string{"/x/q.mkv", "/x/w.mkv"}, no, "", "Ep {nn}", false)
 	if err != nil || ps[1].To != "/x/Ep 02.mkv" {
 		t.Fatal(ps, err)
 	}
@@ -300,7 +300,7 @@ func TestSelection(t *testing.T) {
 	s.add("/a/d/x", Entry{Size: 1})
 	s.add("/a/dd", Entry{Size: 1})
 	s.add("/b/f", Entry{Size: 1000})
-	if g := s.summary(); g != "3 fichiers sélectionnés, 1,0 ko, dans 3 emplacements" {
+	if g := s.summary(newSizes()); g != "3 fichiers sélectionnés, 1,0 ko, dans 3 emplacements" {
 		t.Fatal(g)
 	}
 	s.add("/a/d", Entry{Dir: true}) // absorbe /a/d/x mais pas /a/dd
@@ -328,5 +328,51 @@ func TestSameNameFromTwoFolders(t *testing.T) {
 			want(t, d+"/film.mkv", "un")
 			want(t, d+"/film (2).mkv", "deux")
 		}
+	}
+}
+
+func TestDirSizes(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/a/x", "12345")
+	put(t, d+"/a/b/y", "123")
+	os.Symlink("/", d+"/a/racine") // ne doit pas être suivi
+	if r := measure(context.Background(), d+"/a"); r.Size != 8 || r.Partial {
+		t.Fatal(r)
+	}
+	if r := measure(context.Background(), "/proc"); r.Size != 0 {
+		t.Fatal("tailles fictives de /proc", r.Size)
+	}
+	z := newSizes()
+	for _, p := range []string{"/a", "/a/b", "/a/bb", "/c"} {
+		z.m[p] = dirSize{Size: 1}
+	}
+	z.touch("/a/b")
+	if _, ok := z.m["/a/b"]; ok || !z.m["/a"].stale || z.m["/a/bb"].stale || z.m["/c"].stale {
+		t.Fatal(z.m)
+	}
+	s := Selection{"/c": {Dir: true}, "/n": {Dir: true}, "/f": {Size: 4}}
+	if g := s.summary(z); g != "1 fichier et 2 dossiers sélectionnés, au moins 5 o" {
+		t.Fatal(g)
+	}
+}
+
+func TestMask(t *testing.T) {
+	no := func(string) bool { return false }
+	src := []string{"/x/a.mkv", "/x/a.srt", "/x/b.mkv", "/x/c {n}.mkv"}
+	for mask, w := range map[string]string{
+		"Episodes  {n}":      "Episodes  1.mkv|Episodes  1.srt|Episodes  2.mkv|Episodes  3.mkv",
+		"S01E{nn:9} - {nom}": "S01E09 - a.mkv|S01E09 - a.srt|S01E10 - b.mkv|S01E11 - c {n}.mkv",
+	} {
+		ps, err := PlanRename(src, no, "", mask, false)
+		var got []string
+		for _, p := range ps {
+			got = append(got, filepath.Base(p.To))
+		}
+		if err != nil || strings.Join(got, "|") != w {
+			t.Fatal(got, err)
+		}
+	}
+	if _, err := PlanRename(src, no, "", "Episode", false); err == nil {
+		t.Fatal("masque sans numéro accepté")
 	}
 }

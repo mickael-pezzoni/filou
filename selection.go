@@ -76,9 +76,9 @@ func parents(paths []string) int {
 }
 
 // summary : « 3 fichiers et 1 dossier sélectionnés, 12 Go ».
-func (s Selection) summary() string {
+func (s Selection) summary(z *Sizes) string {
 	files, dirs := 0, 0
-	var size int64
+	size, exact := z.sum(s)
 	where := map[string]bool{}
 	for p, e := range s {
 		where[filepath.Dir(p)] = true
@@ -86,7 +86,6 @@ func (s Selection) summary() string {
 			dirs++
 		} else {
 			files++
-			size += e.Size
 		}
 	}
 	t := ""
@@ -98,11 +97,10 @@ func (s Selection) summary() string {
 	default:
 		t = plural(dirs, "dossier sélectionné")
 	}
-	if files > 0 {
+	if exact {
 		t += ", " + human(size)
-		if dirs > 0 {
-			t += " hors dossiers"
-		}
+	} else if size > 0 {
+		t += ", au moins " + human(size)
 	}
 	if len(where) > 1 {
 		t += fmt.Sprintf(", dans %d emplacements", len(where))

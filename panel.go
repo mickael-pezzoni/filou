@@ -42,6 +42,7 @@ type Panel struct {
 	Filter      string
 	Sort        SortMode
 	Hidden      bool
+	sizes       *Sizes
 	Free, Total uint64
 	mtime       time.Time
 	seq         int
@@ -135,8 +136,9 @@ func (p *Panel) refresh(focus string) {
 		}
 		switch p.Sort {
 		case BySize:
-			if a.Size != b.Size && !a.Dir {
-				return a.Size > b.Size
+			x, y := p.sizeOf(a), p.sizeOf(b)
+			if x != y {
+				return x > y
 			}
 		case ByDate:
 			if !a.Mtime.Equal(b.Mtime) {
@@ -157,6 +159,26 @@ func (p *Panel) refresh(focus string) {
 		}
 	}
 	p.move(0)
+}
+
+// resort retrie sans déplacer le curseur de son élément.
+func (p *Panel) resort() {
+	n := ""
+	if e, ok := p.Current(); ok {
+		n = e.Name
+	}
+	p.refresh(n)
+}
+
+// sizeOf sert au tri : un dossier pas encore mesuré passe en dernier.
+func (p *Panel) sizeOf(e Entry) int64 {
+	if !e.Dir {
+		return e.Size
+	}
+	if r, ok := p.sizes.get(filepath.Join(p.Path, e.Name)); ok {
+		return r.Size
+	}
+	return -1
 }
 
 func (p *Panel) move(d int) {

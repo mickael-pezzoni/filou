@@ -27,6 +27,15 @@ const (
 	dFilter
 )
 
+// renMode est la façon de renommer en masse ; Ctrl+R passe à la suivante.
+type renMode int
+
+const (
+	byMask renMode = iota
+	byText
+	byRegex
+)
+
 type Dialog struct {
 	kind   dlgKind
 	title  string
@@ -34,7 +43,7 @@ type Dialog struct {
 	danger bool
 	in     [2]textinput.Model
 	focus  int
-	regex  bool
+	mode   renMode
 	sel    int
 	scroll int
 	err    string
@@ -64,6 +73,7 @@ type Model struct {
 	p        [2]*Panel
 	act      int
 	sel      Selection
+	sizes    *Sizes
 	dlg      Dialog
 	dlgID    int
 	stopSize context.CancelFunc
@@ -77,9 +87,9 @@ type Model struct {
 }
 
 func newModel(l, r string) *Model {
-	m := &Model{q: NewJobs(), sel: Selection{}, w: 80, h: 24}
+	m := &Model{q: NewJobs(), sel: Selection{}, sizes: newSizes(), w: 80, h: 24}
 	for i, d := range []string{l, r} {
-		m.p[i] = &Panel{Path: d}
+		m.p[i] = &Panel{Path: d, sizes: m.sizes}
 	}
 	return m
 }
@@ -137,8 +147,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.warn(clean(msg.path) + " : " + frErr(msg.err))
 			return m, nil
 		}
+		if msg.path != p.Path {
+			m.sizes.stop(msg.side)
+			m.sizes.expire(sizeTTL)
+		}
 		p.apply(msg)
 		m.prune(msg)
+		return m, m.sizes.next(msg.side, p)
+	case dirSizeMsg:
+		if m.sizes.done(msg) {
+			for _, p := range m.p {
+				if p.Sort == BySize {
+					p.resort()
+				}
+			}
+			return m, m.sizes.next(msg.side, m.p[msg.side])
+		}
 	case tickMsg:
 		if len(m.jobs) == 0 {
 			m.ticking = false
@@ -156,7 +180,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return c
 		}
 	case changedMsg:
-		cmds := []tea.Cmd{poll()}
+		cmds := []tea.Cmd{poll(), m.sizes.next(0, m.p[0]), m.sizes.next(1, m.p[1])}
 		for i, c := range msg {
 			// Ne pas interrompre une navigation déjà en cours.
 			if c && m.p[i].want == m.p[i].Path {
@@ -195,6 +219,7 @@ func (m *Model) finish(j *Job) {
 			break
 		}
 	}
+	m.touched(j)
 	st, v := j.Status(), verbs[j.Kind]
 	if len(j.restore) > 0 {
 		m.undo = append(m.undo, &Undo{Label: v[0], Pairs: j.restore, Trash: j.Kind == KTrash})
@@ -215,6 +240,27 @@ func (m *Model) finish(j *Job) {
 		s += " (u pour annuler)"
 	}
 	m.say(s)
+}
+
+// touched remet en calcul les tailles des dossiers modifiés par j.
+func (m *Model) touched(j *Job) {
+	ps := append([]string(nil), j.Sources...)
+	for _, s := range j.Sources {
+		if j.Dest != "" {
+			ps = append(ps, filepath.Join(j.Dest, filepath.Base(s)))
+		}
+	}
+	pairs := j.restore
+	if j.undo != nil {
+		pairs = j.undo.Pairs
+	}
+	for _, p := range pairs {
+		ps = append(ps, p.From, p.To)
+	}
+	m.sizes.touch(ps...)
+	// Un calcul en cours a pu voir un état intermédiaire.
+	m.sizes.stop(0)
+	m.sizes.stop(1)
 }
 
 func plural(n int, s string) string {
@@ -315,7 +361,7 @@ func (m *Model) key(k string) tea.Cmd {
 			m.setFilter("")
 		} else if n := parents(m.sel.paths()); n > 1 {
 			// Une sélection faite dans plusieurs dossiers est longue à refaire.
-			m.confirm("Vider la sélection ?", []string{m.sel.summary() + "."}, false, func(string) (tea.Cmd, error) {
+			m.confirm("Vider la sélection ?", []string{m.sel.summary(m.sizes) + "."}, false, func(string) (tea.Cmd, error) {
 				m.sel = Selection{}
 				return nil, nil
 			})
@@ -334,9 +380,22 @@ func (m *Model) key(k string) tea.Cmd {
 	case ".":
 		p.Hidden = !p.Hidden
 		m.refocus()
+	case "t":
+		m.sizes.off = !m.sizes.off
+		m.p[0].resort()
+		m.p[1].resort()
+		if m.sizes.off {
+			m.sizes.stop(0)
+			m.sizes.stop(1)
+			m.say("Taille des dossiers masquée")
+			return nil
+		}
+		m.say("Taille des dossiers affichée")
+		return tea.Batch(m.sizes.next(0, m.p[0]), m.sizes.next(1, m.p[1]))
 	case "=":
 		return m.other().load(1-m.act, p.Path, "", false)
 	case "ctrl+r":
+		m.sizes.expire(0)
 		return m.reload("")
 	case "g":
 		return m.input("Aller à", withSlash(p.Path), func(s string) (tea.Cmd, error) {
@@ -430,13 +489,7 @@ func pairsFrom(ps []Pair) (out []string) {
 	return
 }
 
-func (m *Model) refocus() {
-	n := ""
-	if e, ok := m.cur().Current(); ok {
-		n = e.Name
-	}
-	m.cur().refresh(n)
-}
+func (m *Model) refocus() { m.cur().resort() }
 
 func (m *Model) setFilter(s string) {
 	m.cur().Filter = s
@@ -723,7 +776,8 @@ func (m *Model) rename() tea.Cmd {
 		}
 	}
 	d.in[0], d.in[1] = newInput(""), newInput("")
-	cmd := d.in[0].Focus()
+	d.focus = 1 // le masque
+	cmd := d.in[1].Focus()
 	m.open(d)
 	return cmd
 }
@@ -737,6 +791,9 @@ func (m *Model) doRename(ps []Pair) (tea.Cmd, error) {
 		inv[i] = Pair{p.To, p.From}
 	}
 	m.undo = append(m.undo, &Undo{Label: "Renommage", Pairs: inv, Rename: true})
+	for _, p := range ps {
+		m.sizes.touch(p.From, p.To)
+	}
 	m.sel = Selection{}
 	m.say("Renommage : " + plural(len(ps), "élément") + " (u pour annuler)")
 	return m.reload(filepath.Base(ps[0].To)), nil
@@ -767,7 +824,14 @@ func (m *Model) replan() {
 	d := &m.dlg
 	var err error
 	d.err = ""
-	d.plan, err = PlanRename(d.paths, func(p string) bool { return d.dirs[p] }, d.in[0].Value(), d.in[1].Value(), d.regex)
+	find := d.in[0].Value()
+	if d.mode == byMask {
+		find = ""
+	} else if find == "" {
+		d.plan = nil
+		return
+	}
+	d.plan, err = PlanRename(d.paths, func(p string) bool { return d.dirs[p] }, find, d.in[1].Value(), d.mode == byRegex)
 	if err != nil {
 		d.err = err.Error()
 	}
@@ -832,13 +896,21 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 	case dRename:
 		switch k {
 		case "tab", "shift+tab", "up", "down":
+			if d.mode == byMask {
+				return nil
+			}
 			d.in[d.focus].Blur()
 			d.focus = 1 - d.focus
 			return d.in[d.focus].Focus()
 		case "ctrl+r":
-			d.regex = !d.regex
+			d.mode = (d.mode + 1) % 3
+			d.in[d.focus].Blur()
+			d.focus = 0
+			if d.mode == byMask {
+				d.focus = 1
+			}
 			m.replan()
-			return nil
+			return d.in[d.focus].Focus()
 		case "enter":
 			if d.err != "" {
 				return nil

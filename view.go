@@ -53,7 +53,7 @@ var helpLines = []string{
 	"AGIR (sur la sélection, sinon l'élément du curseur)",
 	"  c ou F5        copier vers l'autre panneau",
 	"  m ou F6        déplacer vers l'autre panneau",
-	"  r ou F2        renommer (en masse si plusieurs)",
+	"  r ou F2        renommer ; si plusieurs, masque comme « Episodes {n} »",
 	"  d ou Suppr     mettre à la corbeille",
 	"  D              supprimer définitivement",
 	"  n ou F7        nouveau dossier",
@@ -62,6 +62,7 @@ var helpLines = []string{
 	"",
 	"DIVERS",
 	"  s / .          changer le tri / fichiers cachés",
+	"  t              afficher ou non la taille des dossiers",
 	"  x / e          interrompre les opérations / voir les erreurs",
 	"  Ctrl+R         actualiser",
 	"  q              quitter",
@@ -120,7 +121,7 @@ func (m *Model) selLine() string {
 	if len(m.sel) == 0 {
 		return fit(sDim.Render(" Aucune sélection"), m.w)
 	}
-	t := " ✓ " + m.sel.summary()
+	t := " ✓ " + m.sel.summary(m.sizes)
 	if k := "   v voir   Échap vider"; ansi.StringWidth(t+k) <= m.w {
 		return fit(sMark.Render(t)+sDim.Render(k), m.w)
 	}
@@ -181,12 +182,12 @@ func (m *Model) panel(side, w int) string {
 			e := p.View[n]
 			_, mk := m.sel[filepath.Join(p.Path, e.Name)]
 			mk = mk || inside
-			pre, name, size := "  ", clean(e.Name), human(e.Size)
+			pre, name, size := "  ", clean(e.Name), m.sizes.text(filepath.Join(p.Path, e.Name), e)
 			if mk {
 				pre = "✓ "
 			}
 			if e.Dir {
-				name, size = name+"/", ""
+				name += "/"
 			}
 			if e.Link {
 				name += " →"
@@ -219,6 +220,13 @@ func (m *Model) panel(side, w int) string {
 		b.WriteString(bar + line + bar + "\n")
 	}
 	foot := " " + plural(len(p.View), "élément")
+	items := map[string]Entry{}
+	for _, e := range p.View {
+		items[filepath.Join(p.Path, e.Name)] = e
+	}
+	if n, exact := m.sizes.sum(items); exact && len(items) > 0 {
+		foot += ", " + human(n)
+	}
 	here := 0
 	for q := range m.sel {
 		if filepath.Dir(q) == p.Path {
@@ -333,15 +341,22 @@ func (m *Model) dialog() string {
 			keys += "   Tab compléter"
 		}
 	case dRename:
-		for i, t := range []string{"Chercher       ", "Remplacer par  "} {
-			d.in[i].SetWidth(in - 20)
-			add(t + d.in[i].View())
+		labels := []string{"Chercher       ", "Remplacer par  "}
+		tip := "{n} = numéro. L'extension est conservée."
+		switch d.mode {
+		case byMask:
+			labels = []string{"", "Nouveau nom    "}
+			tip = "Ex. Episodes {n} · {n} 1, 2, 3 · {nn} 01 · {n:5} dès 5 · {nom} actuel"
+		case byRegex:
+			tip = "Expression régulière, $1 = groupe, {n} = numéro. Extension conservée."
 		}
-		mode := "texte simple"
-		if d.regex {
-			mode = "expression régulière ($1 = groupe)"
+		for i, t := range labels {
+			if t != "" {
+				d.in[i].SetWidth(in - 20)
+				add(t + d.in[i].View())
+			}
 		}
-		add(sDim.Render("Mode : " + mode + ". {n} = numéro. Extension conservée."))
+		add(sDim.Render(tip))
 		add("")
 		lim := max(1, min(8, m.h-14))
 		half := (in - 3) / 2
@@ -352,7 +367,10 @@ func (m *Model) dialog() string {
 			add(sDim.Render(fit(clean(filepath.Base(p.From)), half)) + " → " + sGood.Render(fit(clean(filepath.Base(p.To)), half)))
 		}
 		add(sDim.Render(fmt.Sprintf("%d sur %d à renommer", len(d.plan), len(d.paths))))
-		keys = "Entrée renommer   Tab champ   Ctrl+R mode   Échap annuler"
+		keys = "Entrée renommer   Ctrl+R " + []string{"chercher/remplacer", "expression régulière", "masque"}[d.mode] + "   Échap annuler"
+		if d.mode != byMask {
+			keys = "Tab champ   " + keys
+		}
 	case dConflict:
 		for _, s := range d.lines {
 			add(s)

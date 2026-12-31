@@ -22,13 +22,27 @@ Puis :
 | `v` | voir la sélection, retirer un élément |
 | `c` / `m` | copier / déplacer vers l'autre panneau |
 | `d` / `D` | corbeille / suppression définitive |
-| `r` | renommer, en masse si plusieurs éléments sont cochés |
+| `r` | renommer ; si plusieurs éléments sont cochés, avec un masque comme `Episodes {n}` |
 | `/` | filtrer |
 | `u` | annuler |
 | `?` | toutes les touches |
 
+## Renommer en masse
+
+Coche des fichiers puis `r`. L'aperçu se met à jour pendant la saisie, l'extension est conservée.
+
+| Masque | Résultat |
+|---|---|
+| `Episodes {n}` | Episodes 1, Episodes 2… |
+| `S01E{nn}` | S01E01, S01E02… |
+| `Partie {n:5}` | Partie 5, Partie 6… |
+| `{nn} - {nom}` | 01 - nom actuel… |
+
+L'ordre est celui des noms, dossier par dossier. Une vidéo et ses sous-titres de même nom reçoivent le même numéro. `Ctrl+R` passe à chercher/remplacer, puis aux expressions régulières.
+
 ## À savoir
 
+- La taille des dossiers est calculée en arrière-plan (`…` = en cours, `≥` = une partie est illisible). Si ça fait trop travailler un disque lent, `t` la désactive.
 - Sans dossier précisé, `filou` s'ouvre dans le dossier courant.
 - La sélection est gardée d'un dossier à l'autre et commune aux deux panneaux : coche des fichiers à plusieurs endroits, puis agis une seule fois.
 - La corbeille reste sur le même disque : l'espace n'est libéré qu'après suppression définitive (`T` ouvre la corbeille, puis `D`).
