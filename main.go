@@ -1,0 +1,59 @@
+// filou : gestionnaire de fichiers à deux panneaux pour le terminal.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+var version = "0.1.0"
+
+func main() {
+	dirs := os.Args[1:]
+	if len(dirs) > 0 {
+		switch dirs[0] {
+		case "-h", "--help":
+			fmt.Println("Usage : filou [dossier_gauche] [dossier_droit]\n\nAppuie sur ? dans le programme pour voir les touches.")
+			return
+		case "-v", "--version":
+			fmt.Println("filou", version)
+			return
+		}
+	}
+	if len(dirs) == 0 {
+		dirs = []string{"."}
+	}
+	if len(dirs) == 1 {
+		dirs = append(dirs, dirs[0])
+	}
+	for i := range dirs[:2] {
+		p, err := filepath.Abs(dirs[i])
+		if err == nil {
+			_, err = os.ReadDir(p)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "filou : %s : %s\n", clean(dirs[i]), frErr(err))
+			os.Exit(1)
+		}
+		dirs[i] = p
+	}
+	m := newModel(dirs[0], dirs[1])
+	prog := tea.NewProgram(m)
+	// Fermeture du terminal ou coupure SSH : quitter proprement.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() { <-hup; prog.Quit() }()
+	_, err := prog.Run()
+	// Interrompre ce qui tourne encore et laisser effacer les copies partielles.
+	m.cancelAll()
+	m.q.wg.Wait()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "filou :", err)
+		os.Exit(1)
+	}
+}

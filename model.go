@@ -1,0 +1,908 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+)
+
+type dlgKind int
+
+const (
+	dNone     dlgKind = iota
+	dConfirm          // question oui/non
+	dInput            // une saisie
+	dRename           // renommage en masse
+	dConflict         // que faire des doublons
+	dFavs
+	dText // aide, infos, erreurs
+	dFilter
+)
+
+type Dialog struct {
+	kind   dlgKind
+	title  string
+	lines  []string
+	danger bool
+	in     [2]textinput.Model
+	focus  int
+	regex  bool
+	sel    int
+	scroll int
+	err    string
+	onOK   func(string) (tea.Cmd, error)
+	id     int // pour rattacher un calcul de taille
+	paths  []string
+	dirs   map[string]bool
+	job    *Job
+	plan   []Pair
+	paths2 []string // favoris
+}
+
+type tickMsg struct{}
+type pollMsg struct{}
+type changedMsg [2]bool
+type jobDoneMsg struct{ j *Job }
+type sizeMsg struct {
+	id    int
+	size  int64
+	files int
+}
+type execMsg struct{ err error }
+
+type Model struct {
+	w, h     int
+	p        [2]*Panel
+	act      int
+	dlg      Dialog
+	dlgID    int
+	stopSize context.CancelFunc
+	q        *Jobs
+	jobs     []*Job // en attente ou en cours
+	undo     []*Undo
+	errs     []string
+	status   string
+	bad      bool
+	ticking  bool
+}
+
+func newModel(l, r string) *Model {
+	m := &Model{q: NewJobs(), w: 80, h: 24}
+	for i, d := range []string{l, r} {
+		m.p[i] = &Panel{Path: d, Marks: map[string]bool{}}
+	}
+	return m
+}
+
+func (m *Model) cur() *Panel   { return m.p[m.act] }
+func (m *Model) other() *Panel { return m.p[1-m.act] }
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll())
+}
+
+func (m *Model) waitJob() tea.Cmd { return func() tea.Msg { return jobDoneMsg{<-m.q.done} } }
+func poll() tea.Cmd               { return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return pollMsg{} }) }
+func tick() tea.Cmd {
+	return tea.Tick(200*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m *Model) say(s string)  { m.status, m.bad = s, false }
+func (m *Model) warn(s string) { m.status, m.bad = s, true }
+
+func (m *Model) reload(focus string) tea.Cmd {
+	return tea.Batch(m.cur().load(m.act, m.cur().Path, focus, true), m.other().load(1-m.act, m.other().Path, "", true))
+}
+
+func (m *Model) cancelAll() {
+	for _, j := range m.jobs {
+		j.cancel()
+	}
+}
+
+func (m *Model) start(j *Job) tea.Cmd {
+	m.q.Add(j)
+	m.jobs = append(m.jobs, j)
+	m.status = ""
+	if j.Kind != KUndo {
+		m.cur().Marks = map[string]bool{}
+	}
+	if m.ticking {
+		return nil
+	}
+	m.ticking = true
+	return tick()
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+	case loadedMsg:
+		p := m.p[msg.side]
+		if msg.seq != p.seq {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.warn(clean(msg.path) + " : " + frErr(msg.err))
+			return m, nil
+		}
+		p.apply(msg)
+	case tickMsg:
+		if len(m.jobs) == 0 {
+			m.ticking = false
+			return m, nil
+		}
+		return m, tick()
+	case pollMsg:
+		ps, ts := [2]string{m.p[0].Path, m.p[1].Path}, [2]time.Time{m.p[0].mtime, m.p[1].mtime}
+		return m, func() tea.Msg {
+			var c changedMsg
+			for i := range ps {
+				fi, err := os.Stat(ps[i])
+				c[i] = !ts[i].IsZero() && (err != nil || !fi.ModTime().Equal(ts[i]))
+			}
+			return c
+		}
+	case changedMsg:
+		cmds := []tea.Cmd{poll()}
+		for i, c := range msg {
+			// Ne pas interrompre une navigation déjà en cours.
+			if c && m.p[i].want == m.p[i].Path {
+				cmds = append(cmds, m.p[i].load(i, m.p[i].Path, "", true))
+			}
+		}
+		return m, tea.Batch(cmds...)
+	case jobDoneMsg:
+		m.finish(msg.j)
+		return m, tea.Batch(m.waitJob(), m.reload(""))
+	case sizeMsg:
+		if msg.id == m.dlg.id && m.dlg.kind != dNone && len(m.dlg.lines) > 0 {
+			m.dlg.lines[len(m.dlg.lines)-1] = fmt.Sprintf("Taille : %s, %s", human(msg.size), plural(msg.files, "fichier"))
+		}
+	case execMsg:
+		if msg.err != nil {
+			m.warn("Ouverture impossible : " + msg.err.Error())
+		}
+	case tea.KeyPressMsg:
+		if m.dlg.kind != dNone {
+			return m, m.dialogKey(msg)
+		}
+		return m, m.key(msg.String())
+	default:
+		if m.typing() {
+			return m, m.feed(msg)
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) finish(j *Job) {
+	for i, x := range m.jobs {
+		if x == j {
+			m.jobs = append(m.jobs[:i:i], m.jobs[i+1:]...)
+			break
+		}
+	}
+	st, v := j.Status(), verbs[j.Kind]
+	if len(j.restore) > 0 {
+		m.undo = append(m.undo, &Undo{Label: v[0], Pairs: j.restore, Trash: j.Kind == KTrash})
+	}
+	s := fmt.Sprintf("%s : %s", v[0], plural(st.Items, "élément"))
+	if st.Skipped > 0 {
+		s += fmt.Sprintf(", %s", plural(st.Skipped, "doublon ignoré"))
+	}
+	if st.Cancelled {
+		s += ", interrompu"
+	}
+	if len(st.Errors) > 0 {
+		m.errs = st.Errors
+		m.warn(s + fmt.Sprintf(", %s (e pour voir)", plural(len(st.Errors), "erreur")))
+		return
+	}
+	if len(j.restore) > 0 {
+		s += " (u pour annuler)"
+	}
+	m.say(s)
+}
+
+func plural(n int, s string) string {
+	if n > 1 {
+		w := strings.Fields(s)
+		s = strings.Join(w, "s ") + "s"
+	}
+	return fmt.Sprintf("%d %s", n, s)
+}
+
+func (m *Model) page() int { return max(1, m.listHeight()-1) }
+
+func (m *Model) key(k string) tea.Cmd {
+	p := m.cur()
+	switch k {
+	case "up", "k":
+		p.move(-1)
+	case "down", "j":
+		p.move(1)
+	case "pgup", "ctrl+u":
+		p.move(-m.page())
+	case "pgdown", "ctrl+d":
+		p.move(m.page())
+	case "home":
+		p.Cursor = 0
+	case "end", "G":
+		p.move(len(p.View))
+	case "tab", "shift+tab":
+		m.act = 1 - m.act
+	case "enter", "right", "l":
+		e, ok := p.Current()
+		if ok && e.Dir {
+			return p.load(m.act, filepath.Join(p.Path, e.Name), "", false)
+		}
+		if ok && k == "enter" {
+			return m.info()
+		}
+	case "left", "h", "backspace":
+		if p.Path != "/" {
+			return p.load(m.act, filepath.Dir(p.Path), filepath.Base(p.Path), true)
+		}
+	case "~":
+		if h, err := os.UserHomeDir(); err == nil {
+			return p.load(m.act, h, "", false)
+		}
+	case "space", "insert":
+		if e, ok := p.Current(); ok {
+			if p.Marks[e.Name] {
+				delete(p.Marks, e.Name)
+			} else {
+				p.Marks[e.Name] = true
+			}
+			p.move(1)
+		}
+	case "a", "ctrl+a":
+		all := len(p.View) > 0
+		for _, e := range p.View {
+			all = all && p.Marks[e.Name]
+		}
+		for _, e := range p.View {
+			if all {
+				delete(p.Marks, e.Name)
+			} else {
+				p.Marks[e.Name] = true
+			}
+		}
+	case "*":
+		for _, e := range p.View {
+			if p.Marks[e.Name] {
+				delete(p.Marks, e.Name)
+			} else {
+				p.Marks[e.Name] = true
+			}
+		}
+	case "+":
+		return m.input("Cocher par motif (ex. *.mkv)", "*", func(s string) (tea.Cmd, error) {
+			n := 0
+			for _, e := range p.View {
+				ok, err := filepath.Match(strings.ToLower(s), strings.ToLower(e.Name))
+				if err != nil {
+					return nil, fmt.Errorf("motif invalide")
+				}
+				if ok {
+					p.Marks[e.Name] = true
+					n++
+				}
+			}
+			m.say(plural(n, "élément coché"))
+			return nil, nil
+		})
+	case "esc":
+		if p.Filter != "" {
+			m.setFilter("")
+		} else {
+			p.Marks = map[string]bool{}
+		}
+		m.status = ""
+	case "/":
+		cmd := m.input("Filtrer", p.Filter, nil)
+		m.dlg.kind = dFilter
+		return cmd
+	case "s":
+		p.Sort = (p.Sort + 1) % 4
+		m.refocus()
+		m.say("Tri par " + sortNames[p.Sort])
+	case ".":
+		p.Hidden = !p.Hidden
+		m.refocus()
+	case "=":
+		return m.other().load(1-m.act, p.Path, "", false)
+	case "ctrl+r":
+		return m.reload("")
+	case "g":
+		return m.input("Aller à", withSlash(p.Path), func(s string) (tea.Cmd, error) {
+			d, err := m.dir(s)
+			if err != nil {
+				return nil, err
+			}
+			return p.load(m.act, d, "", false), nil
+		})
+	case "T":
+		t, _, err := trashFor(p.Path)
+		if err != nil || !exists(filepath.Join(t, "files")) {
+			m.say("La corbeille de ce disque est vide")
+			return nil
+		}
+		return p.load(m.act, filepath.Join(t, "files"), "", false)
+	case "b":
+		return m.favs()
+	case "B":
+		m.addFav(p.Path)
+	case "c", "f5":
+		return m.transfer(KCopy)
+	case "m", "f6":
+		return m.transfer(KMove)
+	case "d", "delete", "f8":
+		return m.remove(KTrash)
+	case "D", "shift+delete":
+		return m.remove(KDelete)
+	case "r", "f2":
+		return m.rename()
+	case "n", "f7":
+		return m.input("Nouveau dossier", "", func(s string) (tea.Cmd, error) {
+			if err := validName(s); err != nil {
+				return nil, err
+			}
+			if err := os.Mkdir(filepath.Join(p.Path, s), 0o777); err != nil {
+				return nil, fmt.Errorf("%s", frErr(err))
+			}
+			return m.reload(s), nil
+		})
+	case "u":
+		if len(m.undo) == 0 {
+			m.say("Rien à annuler")
+			return nil
+		}
+		u := m.undo[len(m.undo)-1]
+		l := append([]string{plural(len(u.Pairs), "élément") + " :"}, m.names(pairsFrom(u.Pairs))...)
+		m.confirm("Annuler : "+u.Label+" ?", l, false, func(string) (tea.Cmd, error) {
+			m.undo = m.undo[:len(m.undo)-1]
+			return m.start(&Job{Kind: KUndo, undo: u}), nil
+		})
+	case "x":
+		if len(m.jobs) == 0 {
+			m.say("Aucune opération en cours")
+			return nil
+		}
+		m.confirm("Interrompre les opérations en cours ?", []string{plural(len(m.jobs), "opération") + ". Ce qui est déjà terminé reste en place."}, true, func(string) (tea.Cmd, error) {
+			m.cancelAll()
+			return nil, nil
+		})
+	case "e":
+		if len(m.errs) == 0 {
+			m.say("Aucune erreur")
+			return nil
+		}
+		m.open(Dialog{kind: dText, title: "Erreurs de la dernière opération en échec", lines: m.errs, danger: true})
+	case "o":
+		if e, ok := p.Current(); ok {
+			path := filepath.Join(p.Path, e.Name)
+			return func() tea.Msg { return execMsg{exec.Command("xdg-open", path).Run()} }
+		}
+	case "?", "f1":
+		m.open(Dialog{kind: dText, title: "Touches", lines: helpLines})
+	case "q", "ctrl+c", "f10":
+		if len(m.jobs) == 0 {
+			return tea.Quit
+		}
+		m.confirm("Quitter ?", []string{plural(len(m.jobs), "opération") + " en cours : elles seront interrompues."}, true, func(string) (tea.Cmd, error) {
+			return tea.Quit, nil
+		})
+	}
+	return nil
+}
+
+func withSlash(p string) string { return strings.TrimSuffix(p, "/") + "/" }
+
+func pairsFrom(ps []Pair) (out []string) {
+	for _, p := range ps {
+		out = append(out, p.To)
+	}
+	return
+}
+
+func (m *Model) refocus() {
+	n := ""
+	if e, ok := m.cur().Current(); ok {
+		n = e.Name
+	}
+	m.cur().refresh(n)
+}
+
+func (m *Model) setFilter(s string) {
+	m.cur().Filter = s
+	m.refocus()
+}
+
+// names résume une liste de chemins pour une boîte de dialogue.
+func (m *Model) names(paths []string) (out []string) {
+	lim := max(3, min(8, m.h-14))
+	for i, p := range paths {
+		if i == lim && len(paths) > lim+1 {
+			return append(out, fmt.Sprintf("  … et %d autres", len(paths)-lim))
+		}
+		out = append(out, "  "+clean(filepath.Base(p)))
+	}
+	return
+}
+
+// dir interprète un chemin saisi et vérifie que c'est un dossier.
+func (m *Model) dir(s string) (string, error) {
+	if s == "" {
+		return "", fmt.Errorf("chemin vide")
+	}
+	s = m.expand(s)
+	fi, err := os.Stat(s)
+	if err != nil {
+		return "", fmt.Errorf("%s", frErr(err))
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("ce n'est pas un dossier")
+	}
+	return filepath.Clean(s), nil
+}
+
+func (m *Model) expand(s string) string {
+	if s == "~" || strings.HasPrefix(s, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			s = h + s[1:]
+		}
+	}
+	if !filepath.IsAbs(s) {
+		s = filepath.Join(m.cur().Path, s) + map[bool]string{true: "/"}[strings.HasSuffix(s, "/")]
+	}
+	return s
+}
+
+func (m *Model) open(d Dialog) {
+	m.dlgID++
+	d.id = m.dlgID
+	m.dlg = d
+}
+
+func (m *Model) closeDlg() {
+	m.dlg = Dialog{}
+	if m.stopSize != nil {
+		m.stopSize()
+		m.stopSize = nil
+	}
+}
+
+func (m *Model) confirm(title string, lines []string, danger bool, ok func(string) (tea.Cmd, error)) {
+	m.open(Dialog{kind: dConfirm, title: title, lines: lines, danger: danger, onOK: ok})
+}
+
+func newInput(v string) textinput.Model {
+	t := textinput.New()
+	t.Prompt = "› "
+	t.SetValue(v)
+	t.CursorEnd()
+	return t
+}
+
+func (m *Model) input(title, val string, ok func(string) (tea.Cmd, error)) tea.Cmd {
+	d := Dialog{kind: dInput, title: title, onOK: ok}
+	d.in[0] = newInput(val)
+	cmd := d.in[0].Focus()
+	m.open(d)
+	return cmd
+}
+
+// sizeOf calcule la taille en arrière-plan et l'écrit dans la dernière ligne.
+func (m *Model) sizeOf(paths []string) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.stopSize = cancel
+	id := m.dlg.id
+	return func() tea.Msg {
+		r := sizeMsg{id: id}
+		for _, p := range paths {
+			s, f := treeSize(ctx, p)
+			r.size += s
+			r.files += f
+		}
+		return r
+	}
+}
+
+func (m *Model) info() tea.Cmd {
+	t := m.cur().Targets()
+	e, ok := m.cur().Current()
+	if !ok {
+		return nil
+	}
+	path := filepath.Join(m.cur().Path, e.Name)
+	fi, err := os.Lstat(path)
+	if err != nil {
+		m.warn(frErr(err))
+		return nil
+	}
+	l := []string{"Dossier : " + clean(m.cur().Path), "Modifié : " + fi.ModTime().Format("02/01/2006 15:04"), "Droits : " + fi.Mode().String()}
+	if e.Link {
+		to, _ := os.Readlink(path)
+		l = append(l, "Lien vers : "+clean(to))
+	}
+	t = []string{path}
+	m.open(Dialog{kind: dText, title: clean(e.Name), lines: append(l, "Taille : calcul…")})
+	return m.sizeOf(t)
+}
+
+func (m *Model) transfer(k Kind) tea.Cmd {
+	src := m.cur().Targets()
+	if len(src) == 0 {
+		return nil
+	}
+	from := m.cur().Path
+	cmd := m.input(fmt.Sprintf("%s de %s vers :", verbs[k][0], plural(len(src), "élément")), withSlash(m.other().Path), func(s string) (tea.Cmd, error) {
+		d, err := m.dir(s)
+		if err != nil {
+			return nil, err
+		}
+		if k == KMove && d == from {
+			return nil, fmt.Errorf("les éléments sont déjà dans ce dossier")
+		}
+		for _, p := range src {
+			if err := checkInside(p, d); err != nil {
+				return nil, fmt.Errorf("%s : %s", clean(filepath.Base(p)), frErr(err))
+			}
+		}
+		j := &Job{Kind: k, Sources: src, Dest: d}
+		var dup []string
+		for _, p := range src {
+			if exists(filepath.Join(d, filepath.Base(p))) {
+				dup = append(dup, p)
+			}
+		}
+		if len(dup) == 0 {
+			return m.start(j), nil
+		}
+		if d == from { // dupliquer sur place
+			j.Policy = KeepBoth
+			return m.start(j), nil
+		}
+		m.open(Dialog{kind: dConflict, title: fmt.Sprintf("%s déjà dans la destination", plural(len(dup), "élément")), lines: m.names(dup), job: j})
+		return nil, nil
+	})
+	m.dlg.lines = append(m.names(src), "Taille : calcul…")
+	return tea.Batch(cmd, m.sizeOf(src))
+}
+
+func (m *Model) remove(k Kind) tea.Cmd {
+	src := m.cur().Targets()
+	if len(src) == 0 {
+		return nil
+	}
+	title := fmt.Sprintf("Mettre %s à la corbeille ?", plural(len(src), "élément"))
+	if k == KDelete {
+		title = fmt.Sprintf("Supprimer DÉFINITIVEMENT %s ?", plural(len(src), "élément"))
+	}
+	m.confirm(title, append(m.names(src), "Taille : calcul…"), k == KDelete, func(string) (tea.Cmd, error) {
+		return m.start(&Job{Kind: k, Sources: src}), nil
+	})
+	return m.sizeOf(src)
+}
+
+func (m *Model) rename() tea.Cmd {
+	src := m.cur().Targets()
+	if len(src) == 0 {
+		return nil
+	}
+	if len(src) == 1 {
+		old := filepath.Base(src[0])
+		cmd := m.input("Renommer", old, func(s string) (tea.Cmd, error) {
+			if err := validName(s); err != nil {
+				return nil, err
+			}
+			if s == old {
+				return nil, nil
+			}
+			return m.doRename([]Pair{{src[0], filepath.Join(filepath.Dir(src[0]), s)}})
+		})
+		if fi, err := os.Lstat(src[0]); err == nil && !fi.IsDir() {
+			stem, _ := splitExt(old)
+			m.dlg.in[0].SetCursor(len([]rune(stem)))
+		}
+		return cmd
+	}
+	d := Dialog{kind: dRename, title: "Renommer " + plural(len(src), "élément"), paths: src, dirs: map[string]bool{}}
+	for _, p := range src {
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+			d.dirs[p] = true
+		}
+	}
+	d.in[0], d.in[1] = newInput(""), newInput("")
+	cmd := d.in[0].Focus()
+	m.open(d)
+	return cmd
+}
+
+func (m *Model) doRename(ps []Pair) (tea.Cmd, error) {
+	if err := RenameBatch(ps); err != nil {
+		return nil, fmt.Errorf("%s", frErr(err))
+	}
+	inv := make([]Pair, len(ps))
+	for i, p := range ps {
+		inv[i] = Pair{p.To, p.From}
+	}
+	m.undo = append(m.undo, &Undo{Label: "Renommage", Pairs: inv, Rename: true})
+	m.cur().Marks = map[string]bool{}
+	m.say("Renommage : " + plural(len(ps), "élément") + " (u pour annuler)")
+	return m.reload(filepath.Base(ps[0].To)), nil
+}
+
+func (m *Model) typing() bool {
+	return m.dlg.kind == dInput || m.dlg.kind == dFilter || m.dlg.kind == dRename
+}
+
+func (m *Model) feed(msg tea.Msg) tea.Cmd {
+	d := &m.dlg
+	before := d.in[0].Value() + "\x00" + d.in[1].Value()
+	var cmd tea.Cmd
+	d.in[d.focus], cmd = d.in[d.focus].Update(msg)
+	if before != d.in[0].Value()+"\x00"+d.in[1].Value() {
+		d.err = ""
+		switch d.kind {
+		case dFilter:
+			m.setFilter(d.in[0].Value())
+		case dRename:
+			m.replan()
+		}
+	}
+	return cmd
+}
+
+func (m *Model) replan() {
+	d := &m.dlg
+	var err error
+	d.err = ""
+	d.plan, err = PlanRename(d.paths, func(p string) bool { return d.dirs[p] }, d.in[0].Value(), d.in[1].Value(), d.regex)
+	if err != nil {
+		d.err = err.Error()
+	}
+}
+
+func (m *Model) accept() tea.Cmd {
+	d := &m.dlg
+	id, ok := d.id, d.onOK
+	cmd, err := ok(d.in[0].Value())
+	if err != nil {
+		m.dlg.err = err.Error()
+		return nil
+	}
+	if m.dlg.id == id { // l'action a pu ouvrir une autre boîte
+		m.closeDlg()
+	}
+	return cmd
+}
+
+func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
+	d, k := &m.dlg, msg.String()
+	if k == "esc" || k == "ctrl+c" {
+		if d.kind == dFilter {
+			m.setFilter("")
+		}
+		m.closeDlg()
+		return nil
+	}
+	switch d.kind {
+	case dConfirm:
+		switch k {
+		case "enter", "o", "y":
+			return m.accept()
+		case "n", "q":
+			m.closeDlg()
+		}
+	case dInput:
+		switch k {
+		case "enter":
+			return m.accept()
+		case "tab":
+			if strings.Contains(d.in[0].Value(), "/") || strings.HasPrefix(d.in[0].Value(), "~") {
+				d.in[0].SetValue(m.complete(d.in[0].Value()))
+				d.in[0].CursorEnd()
+			}
+			return nil
+		}
+		return m.feed(msg)
+	case dFilter:
+		switch k {
+		case "enter":
+			m.closeDlg()
+			return nil
+		case "up":
+			m.cur().move(-1)
+			return nil
+		case "down":
+			m.cur().move(1)
+			return nil
+		}
+		return m.feed(msg)
+	case dRename:
+		switch k {
+		case "tab", "shift+tab", "up", "down":
+			d.in[d.focus].Blur()
+			d.focus = 1 - d.focus
+			return d.in[d.focus].Focus()
+		case "ctrl+r":
+			d.regex = !d.regex
+			m.replan()
+			return nil
+		case "enter":
+			if d.err != "" {
+				return nil
+			}
+			if len(d.plan) == 0 {
+				d.err = "aucun nom ne change"
+				return nil
+			}
+			cmd, err := m.doRename(d.plan)
+			if err != nil {
+				m.dlg.err = err.Error()
+				return nil
+			}
+			m.closeDlg()
+			return cmd
+		}
+		return m.feed(msg)
+	case dConflict:
+		switch k {
+		case "up", "k":
+			d.sel = max(0, d.sel-1)
+		case "down", "j", "tab":
+			d.sel = min(2, d.sel+1)
+		case "i", "r", "g", "enter":
+			if i := strings.Index("irg", k); i >= 0 && k != "enter" {
+				d.sel = i
+			}
+			j := d.job
+			j.Policy = Policy(d.sel)
+			m.closeDlg()
+			return m.start(j)
+		}
+	case dFavs:
+		n := len(d.paths2)
+		switch k {
+		case "up", "k":
+			d.sel = max(0, d.sel-1)
+		case "down", "j":
+			d.sel = max(0, min(n-1, d.sel+1))
+		case "d", "delete":
+			if n > 0 {
+				d.paths2 = append(d.paths2[:d.sel:d.sel], d.paths2[d.sel+1:]...)
+				d.sel = max(0, min(d.sel, len(d.paths2)-1))
+				if err := saveFavs(d.paths2); err != nil {
+					d.err = frErr(err)
+				}
+			}
+		case "enter", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+			i := d.sel
+			if k != "enter" {
+				i = int(k[0] - '1')
+			}
+			if i < n {
+				to := d.paths2[i]
+				m.closeDlg()
+				return m.cur().load(m.act, to, "", false)
+			}
+		case "b", "q":
+			m.closeDlg()
+		}
+	case dText:
+		switch k {
+		case "up", "k":
+			d.scroll--
+		case "down", "j":
+			d.scroll++
+		case "pgup":
+			d.scroll -= m.page()
+		case "pgdown", "space":
+			d.scroll += m.page()
+		case "enter", "q", "?":
+			m.closeDlg()
+			return nil
+		}
+		d.scroll = max(0, min(d.scroll, len(d.lines)-m.textRows()))
+	}
+	return nil
+}
+
+// complete complète un chemin de dossier, comme dans un shell.
+func (m *Model) complete(s string) string {
+	if s == "~" {
+		return "~/"
+	}
+	cut := strings.LastIndex(s, "/") + 1
+	base, pre := s[:cut], s[cut:]
+	ds, _ := os.ReadDir(m.expand(base))
+	common, n := "", 0
+	for _, d := range ds {
+		name := d.Name()
+		if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(pre)) || (pre == "" && name[0] == '.') {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(m.expand(base), name)); err != nil || !fi.IsDir() {
+			continue
+		}
+		if n == 0 {
+			common = name
+		} else {
+			a, b := []rune(common), []rune(name)
+			i := 0
+			for i < len(a) && i < len(b) && a[i] == b[i] {
+				i++
+			}
+			common = string(a[:i])
+		}
+		n++
+	}
+	if n == 1 {
+		return base + common + "/"
+	}
+	if len(common) > len(pre) {
+		return base + common
+	}
+	return s
+}
+
+func favFile() (string, error) {
+	c, err := os.UserConfigDir()
+	return filepath.Join(c, "filou", "favoris"), err
+}
+
+func loadFavs() (out []string) {
+	f, err := favFile()
+	if err != nil {
+		return
+	}
+	b, _ := os.ReadFile(f)
+	for _, l := range strings.Split(string(b), "\n") {
+		if filepath.IsAbs(l) {
+			out = append(out, l)
+		}
+	}
+	return
+}
+
+func saveFavs(l []string) error {
+	f, err := favFile()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(f, []byte(strings.Join(l, "\n")+"\n"), 0o644)
+}
+
+func (m *Model) favs() tea.Cmd {
+	m.open(Dialog{kind: dFavs, title: "Favoris", paths2: loadFavs()})
+	return nil
+}
+
+func (m *Model) addFav(p string) {
+	l := loadFavs()
+	for _, x := range l {
+		if x == p {
+			m.say("Déjà dans les favoris")
+			return
+		}
+	}
+	if err := saveFavs(append(l, p)); err != nil {
+		m.warn("Favoris : " + frErr(err))
+		return
+	}
+	m.say("Ajouté aux favoris (b pour les ouvrir)")
+}
