@@ -65,6 +65,10 @@ Quand un dossier est refusé, `filou` propose de continuer avec `sudo`, qui dema
 - [Transmission](plugins/transmission/README.md) : indique si chaque torrent est complet, ou son avancement.
 - [Écrire un plugin](PLUGINS.md), dans le langage de ton choix.
 
+Les plugins sont mis à jour toutes les 2 secondes. Pour changer ce délai, écris dans `~/.config/filou/reglages`, puis relance `filou` :
+
+    delai_plugins = 5
+
 ## Compiler
 
     CGO_ENABLED=0 go build -o filou .

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,9 @@ import (
 // de Mark. filou ne sait rien de ce que fait le plugin. Voir PLUGINS.md.
 
 const (
-	pluginEvery   = 10 * time.Second
-	pluginTimeout = 8 * time.Second
+	pluginEvery   = 2 * time.Second // modifiable, voir readEvery
+	pluginTimeout = 20 * time.Second
+	menuTimeout   = 5 * time.Second
 	badgeMax      = 10
 )
 
@@ -37,9 +39,17 @@ type Mark struct {
 
 type Plugin struct {
 	name, path string
-	busy       map[string]bool            // dossiers en cours d'interrogation
+	busy       map[string]*request        // dossiers en cours d'interrogation
 	marks      map[string]map[string]Mark // dossier, puis nom
-	err        string
+	errs       map[string]string          // dossiers en panne, et pourquoi
+	shown      string                     // dernier message de panne affiché
+	next       time.Time                  // pas de nouvelle demande automatique avant
+}
+
+// request est une interrogation en cours. On l'arrête si le dossier est quitté.
+type request struct {
+	start  time.Time
+	cancel context.CancelFunc
 }
 
 type pluginTickMsg struct{}
@@ -48,6 +58,7 @@ type marksMsg struct {
 	dir   string
 	marks map[string]Mark
 	err   error
+	req   *request
 }
 
 func pluginDir() string {
@@ -56,6 +67,24 @@ func pluginDir() string {
 		return ""
 	}
 	return filepath.Join(c, "filou", "plugins")
+}
+
+// readEvery lit le délai entre deux mises à jour dans ~/.config/filou/reglages,
+// à la ligne « delai_plugins = 2 » (en secondes).
+func readEvery(file string) (time.Duration, error) {
+	b, _ := os.ReadFile(file)
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		if strings.TrimSpace(k) != "delai_plugins" {
+			continue
+		}
+		n, err := strconv.ParseFloat(strings.Replace(strings.TrimSpace(v), ",", ".", 1), 64)
+		if err != nil || !(n >= 0.5 && n <= 3600) {
+			return pluginEvery, errors.New("Réglages : delai_plugins doit être entre 0,5 et 3600 secondes")
+		}
+		return time.Duration(n * float64(time.Second)), nil
+	}
+	return pluginEvery, nil
 }
 
 func findPlugins(dir string) (out []*Plugin) {
@@ -67,14 +96,14 @@ func findPlugins(dir string) (out []*Plugin) {
 			continue
 		}
 		name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-		out = append(out, &Plugin{name: clean(name), path: p, busy: map[string]bool{}, marks: map[string]map[string]Mark{}})
+		out = append(out, &Plugin{name: clean(name), path: p, busy: map[string]*request{}, errs: map[string]string{}, marks: map[string]map[string]Mark{}})
 	}
 	return
 }
 
 // call lance le plugin et lit sa réponse JSON dans out.
-func (pl *Plugin) call(out any, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), pluginTimeout)
+func (pl *Plugin) call(ctx context.Context, timeout time.Duration, out any, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, pl.path, args...)
 	c.WaitDelay = time.Second
@@ -96,9 +125,9 @@ func (pl *Plugin) call(out any, args ...string) error {
 	return nil
 }
 
-func (pl *Plugin) ask(dir string) (map[string]Mark, error) {
+func (pl *Plugin) ask(ctx context.Context, dir string) (map[string]Mark, error) {
 	var l []Mark
-	if err := pl.call(&l, dir); err != nil {
+	if err := pl.call(ctx, pluginTimeout, &l, dir); err != nil {
 		return nil, err
 	}
 	out := map[string]Mark{}
@@ -109,49 +138,124 @@ func (pl *Plugin) ask(dir string) (map[string]Mark, error) {
 	return out, nil
 }
 
-// askPlugins interroge les plugins, en arrière-plan, sur les dossiers affichés.
-func (m *Model) askPlugins(dirs ...string) tea.Cmd {
+// askPlugins interroge tous les plugins, en arrière-plan, sur un dossier dans
+// lequel on vient d'entrer. Les demandes pour les dossiers quittés s'arrêtent.
+func (m *Model) askPlugins(dir string) tea.Cmd {
 	var cmds []tea.Cmd
 	for _, pl := range m.plugins {
-		for _, d := range dirs {
-			if pl.busy[d] {
-				continue
+		for d, q := range pl.busy {
+			if !m.showing(d) {
+				q.cancel()
+				delete(pl.busy, d)
 			}
-			pl.busy[d] = true
-			cmds = append(cmds, func() tea.Msg {
-				k, err := pl.ask(d)
-				return marksMsg{pl, d, k, err}
-			})
+		}
+		cmds = append(cmds, m.askPlugin(pl, dir))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) showing(dir string) bool { return dir == m.p[0].Path || dir == m.p[1].Path }
+
+func (m *Model) askPlugin(pl *Plugin, dirs ...string) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, d := range dirs {
+		if pl.busy[d] != nil {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		q := &request{start: time.Now(), cancel: cancel}
+		pl.busy[d] = q
+		cmds = append(cmds, func() tea.Msg {
+			defer cancel()
+			k, err := pl.ask(ctx, d)
+			return marksMsg{pl, d, k, err, q}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
+// refreshPlugins fait la mise à jour régulière, une fois les réponses
+// précédentes arrivées.
+func (m *Model) refreshPlugins(now time.Time) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, pl := range m.plugins {
+		// Un demi-battement de tolérance, pour ne pas attendre le suivant.
+		if len(pl.busy) == 0 && !now.Add(m.beat()/2).Before(pl.next) {
+			cmds = append(cmds, m.askPlugin(pl, m.p[0].Path, m.p[1].Path))
 		}
 	}
 	return tea.Batch(cmds...)
 }
 
+func (m *Model) beat() time.Duration { return min(m.every, time.Second) }
+
 func (m *Model) pluginTick() tea.Cmd {
 	if len(m.plugins) == 0 {
 		return nil
 	}
-	return tea.Tick(pluginEvery, func(time.Time) tea.Msg { return pluginTickMsg{} })
+	return tea.Tick(m.beat(), func(time.Time) tea.Msg { return pluginTickMsg{} })
 }
 
 func (m *Model) gotMarks(r marksMsg) {
-	delete(r.pl.busy, r.dir)
-	for d := range r.pl.marks { // ne garder que les dossiers affichés
-		if d != m.p[0].Path && d != m.p[1].Path {
-			delete(r.pl.marks, d)
+	pl := r.pl
+	if pl.busy[r.dir] != r.req {
+		return // demande abandonnée
+	}
+	delete(pl.busy, r.dir)
+	// Un plugin lent est laissé au repos aussi longtemps qu'il a mis à
+	// répondre. Après une panne, guetter le retour au rythme normal.
+	now := time.Now()
+	pl.next = r.req.start.Add(max(m.every, 2*now.Sub(r.req.start)))
+	if r.err != nil {
+		pl.next = now.Add(m.every)
+	}
+	for d := range pl.marks { // ne garder que les dossiers affichés
+		if !m.showing(d) {
+			delete(pl.marks, d)
 		}
 	}
-	if r.err != nil {
-		delete(r.pl.marks, r.dir) // mieux vaut rien qu'un état périmé
-		// Prévenir une fois, pas à chaque rafraîchissement.
-		if s := clean(r.err.Error()); s != r.pl.err {
-			r.pl.err = s
-			m.warn("Plugin " + r.pl.name + " : " + s)
+	for d := range pl.errs {
+		if !m.showing(d) {
+			delete(pl.errs, d)
 		}
+	}
+	if !m.showing(r.dir) {
 		return
 	}
-	r.pl.err = ""
-	r.pl.marks[r.dir] = r.marks
+	if r.err == nil {
+		delete(pl.errs, r.dir)
+		pl.marks[r.dir] = r.marks
+	} else {
+		delete(pl.marks, r.dir) // mieux vaut rien qu'un état périmé
+		s := "Plugin " + pl.name + " : " + clean(r.err.Error())
+		known := pl.failing(s)
+		pl.errs[r.dir] = s
+		if !known { // prévenir une fois par panne, pas à chaque mise à jour
+			pl.shown = s
+			m.warn(s)
+		}
+	}
+	// Panne terminée : retirer son message, ou montrer celle qui reste, sauf
+	// si un autre message l'a remplacé.
+	if pl.shown != "" && !pl.failing(pl.shown) {
+		old := pl.shown
+		pl.shown = ""
+		for _, e := range pl.errs {
+			pl.shown = e
+		}
+		if m.status == old {
+			m.status, m.bad = pl.shown, pl.shown != ""
+		}
+	}
+}
+
+func (pl *Plugin) failing(s string) bool {
+	for _, e := range pl.errs {
+		if e == s {
+			return true
+		}
+	}
+	return false
 }
 
 // badge renvoie le premier badge donné par les plugins pour un élément.
@@ -235,7 +339,7 @@ func (m *Model) pluginMenu() tea.Cmd {
 		for i, pl := range pls {
 			wg.Go(func() {
 				// Un plugin sans action peut répondre n'importe quoi : l'ignorer.
-				if pl.call(&got[i], "--actions") != nil {
+				if pl.call(context.Background(), menuTimeout, &got[i], "--actions") != nil {
 					got[i] = nil
 				}
 			})
@@ -274,7 +378,7 @@ func (m *Model) runAction(a Action) tea.Cmd {
 	m.say(clean(a.Title) + "…")
 	return func() tea.Msg {
 		r := resultMsg{act: a, dir: dir}
-		r.err = a.pl.call(&r.res, "--action", a.ID, dir)
+		r.err = a.pl.call(context.Background(), pluginTimeout, &r.res, "--action", a.ID, dir)
 		return r
 	}
 }

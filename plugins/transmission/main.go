@@ -103,7 +103,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s : %w", file, err)
 	}
-	c := &Client{conf: conf, http: http.Client{Timeout: 6 * time.Second}}
+	c := &Client{conf: conf, http: http.Client{Timeout: 18 * time.Second}}
 	if len(args) == 0 {
 		return check(c)
 	}
