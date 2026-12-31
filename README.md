@@ -51,6 +51,13 @@ L'ordre est celui des noms, dossier par dossier. Une vidéo et ses sous-titres d
 - `u` ne vaut que pour la session en cours, et pas pour les copies, remplacements, fusions ou suppressions définitives.
 - Les droits et dates sont conservés, pas les attributs étendus ni les ACL.
 
+## Plugins
+
+`filou` peut afficher des informations venues d'ailleurs grâce à des plugins : des programmes séparés, à déposer dans `~/.config/filou/plugins/`. Sans plugin, rien ne change.
+
+- [Transmission](plugins/transmission/README.md) : indique si chaque torrent est complet, ou son avancement.
+- [Écrire un plugin](PLUGINS.md), dans le langage de ton choix.
+
 ## Compiler
 
     CGO_ENABLED=0 go build -o filou .

@@ -153,15 +153,20 @@ func (m *Model) panel(side, w int) string {
 		dateW = 12
 	}
 	nameW := in - 3 - 9 - dateW
+	badgeW := m.badgeWidth(p)
+	if nameW-badgeW < 12 {
+		badgeW = 0
+	}
+	nameW -= badgeW
 	arrow := func(s SortMode, t string) string {
 		if p.Sort == s {
 			return t + "↓"
 		}
 		return t
 	}
-	h := "  " + fit(arrow(ByName, "Nom"), nameW) + padLeft(arrow(BySize, "Taille"), 9)
+	h := "  " + fit(arrow(ByName, "Nom"), nameW+badgeW) + padLeft(arrow(BySize, "Taille"), 9)
 	if p.Sort == ByExt {
-		h = "  " + fit("Nom (par type)", nameW) + padLeft("Taille", 9)
+		h = "  " + fit("Nom (par type)", nameW+badgeW) + padLeft("Taille", 9)
 	}
 	if dateW > 0 {
 		h += padLeft(arrow(ByDate, "Modifié"), dateW)
@@ -193,6 +198,11 @@ func (m *Model) panel(side, w int) string {
 				name += " →"
 			}
 			left := pre + fit(name, nameW)
+			mark, _ := m.badge(p.Path, e.Name)
+			badge := ""
+			if badgeW > 0 {
+				badge = padLeft(ansi.Truncate(mark.Badge, badgeW-1, "…"), badgeW)
+			}
 			right := padLeft(size, 9)
 			if dateW > 0 {
 				right += padLeft(shortDate(e.Mtime), dateW)
@@ -200,9 +210,9 @@ func (m *Model) panel(side, w int) string {
 			right += " "
 			switch {
 			case active && n == p.Cursor && mk:
-				line = sCurMk.Render(left + right)
+				line = sCurMk.Render(left + badge + right)
 			case active && n == p.Cursor:
-				line = sCursor.Render(left + right)
+				line = sCursor.Render(left + badge + right)
 			default:
 				st := lipgloss.NewStyle()
 				if e.Dir {
@@ -214,7 +224,7 @@ func (m *Model) panel(side, w int) string {
 				if n == p.Cursor {
 					st = st.Inherit(sIdle)
 				}
-				line = st.Render(left) + sDim.Render(right)
+				line = st.Render(left) + mark.style().Render(badge) + sDim.Render(right)
 			}
 		}
 		b.WriteString(bar + line + bar + "\n")

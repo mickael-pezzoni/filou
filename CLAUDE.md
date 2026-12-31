@@ -2,6 +2,8 @@
 
 Gestionnaire de fichiers à deux panneaux pour le terminal Linux. Go + Bubble Tea, un seul binaire. Il reste générique : rien de propre à Jellyfin ou à un autre service dans le code.
 
+Ce qui touche à un service précis va dans un plugin : un programme séparé, dans `plugins/<nom>/`, sans import commun avec `filou` (protocole : `PLUGINS.md`).
+
 ## Suivi dans Finish it
 
 Le travail se suit dans le projet **Filou** de Finish it (connecteur MCP de Finish it : `list_projects`, `get_project`, `add_tasks`, `update_task`).

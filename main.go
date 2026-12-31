@@ -46,6 +46,7 @@ func main() {
 		dirs[i] = p
 	}
 	m := newModel(dirs[0], dirs[1])
+	m.plugins = findPlugins(pluginDir())
 	prog := tea.NewProgram(m)
 	// Fermeture du terminal ou coupure SSH : quitter proprement.
 	hup := make(chan os.Signal, 1)

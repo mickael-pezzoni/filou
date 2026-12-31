@@ -84,6 +84,7 @@ type Model struct {
 	status   string
 	bad      bool
 	ticking  bool
+	plugins  []*Plugin
 }
 
 func newModel(l, r string) *Model {
@@ -98,7 +99,7 @@ func (m *Model) cur() *Panel   { return m.p[m.act] }
 func (m *Model) other() *Panel { return m.p[1-m.act] }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll())
+	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll(), m.pluginTick())
 }
 
 func (m *Model) waitJob() tea.Cmd { return func() tea.Msg { return jobDoneMsg{<-m.q.done} } }
@@ -147,13 +148,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.warn(clean(msg.path) + " : " + frErr(msg.err))
 			return m, nil
 		}
-		if msg.path != p.Path {
+		moved := msg.path != p.Path
+		first := p.mtime.IsZero()
+		if moved {
 			m.sizes.stop(msg.side)
 			m.sizes.expire(sizeTTL)
 		}
 		p.apply(msg)
 		m.prune(msg)
-		return m, m.sizes.next(msg.side, p)
+		cmd := m.sizes.next(msg.side, p)
+		if moved || first {
+			cmd = tea.Batch(cmd, m.askPlugins(p.Path))
+		}
+		return m, cmd
+	case marksMsg:
+		m.gotMarks(msg)
+	case pluginTickMsg:
+		return m, tea.Batch(m.pluginTick(), m.askPlugins(m.p[0].Path, m.p[1].Path))
 	case dirSizeMsg:
 		if m.sizes.done(msg) {
 			for _, p := range m.p {
@@ -658,6 +669,7 @@ func (m *Model) info() tea.Cmd {
 		to, _ := os.Readlink(path)
 		l = append(l, "Lien vers : "+clean(to))
 	}
+	l = append(l, m.pluginInfo(m.cur().Path, e.Name)...)
 	m.open(Dialog{kind: dText, title: clean(e.Name), lines: append(l, "Taille : calcul…")})
 	return m.sizeOf([]string{path})
 }
