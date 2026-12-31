@@ -50,6 +50,17 @@ type Panel struct {
 	want        string // chemin en cours de chargement
 }
 
+func newEntry(dir string, fi fs.FileInfo) Entry {
+	e := Entry{Name: fi.Name(), Dir: fi.IsDir(), Size: fi.Size(), Mtime: fi.ModTime()}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		e.Link = true
+		if t, err := os.Stat(filepath.Join(dir, e.Name)); err == nil {
+			e.Dir, e.Size = t.IsDir(), t.Size()
+		}
+	}
+	return e
+}
+
 type loadedMsg struct {
 	side, seq int
 	path      string
@@ -83,14 +94,7 @@ func (p *Panel) load(side int, path, focus string, climb bool) tea.Cmd {
 				if err != nil {
 					continue
 				}
-				e := Entry{Name: d.Name(), Dir: fi.IsDir(), Size: fi.Size(), Mtime: fi.ModTime(), Exec: fi.Mode().IsRegular() && fi.Mode()&0o111 != 0}
-				if fi.Mode()&fs.ModeSymlink != 0 {
-					e.Link = true
-					if t, err := os.Stat(filepath.Join(m.path, e.Name)); err == nil {
-						e.Dir, e.Size = t.IsDir(), t.Size()
-					}
-				}
-				m.ents = append(m.ents, e)
+				m.ents = append(m.ents, newEntry(m.path, fi))
 			}
 			if fi, err := os.Stat(m.path); err == nil {
 				m.mtime = fi.ModTime()

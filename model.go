@@ -85,6 +85,8 @@ type Model struct {
 	bad      bool
 	ticking  bool
 	plugins  []*Plugin
+	denied   []string // refusés faute de droits, à reprendre avec S
+	userFavs string   // en administrateur : favoris de l'utilisateur
 }
 
 func newModel(l, r string) *Model {
@@ -125,6 +127,7 @@ func (m *Model) start(j *Job) tea.Cmd {
 	m.q.Add(j)
 	m.jobs = append(m.jobs, j)
 	m.status = ""
+	m.denied = nil
 	if j.Kind != KUndo {
 		m.sel = Selection{}
 	}
@@ -148,6 +151,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.warn(clean(msg.path) + " : " + frErr(msg.err))
+			if denied(msg.err) && msg.path != p.Path && m.dlg.kind == dNone && msg.side == m.act {
+				m.askAdmin("Accès refusé : "+clean(filepath.Base(msg.path)), msg.path)
+			}
 			return m, nil
 		}
 		moved := msg.path != p.Path
@@ -208,6 +214,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.id == m.dlg.id && m.dlg.kind != dNone && len(m.dlg.lines) > 0 {
 			m.dlg.lines[len(m.dlg.lines)-1] = fmt.Sprintf("Taille : %s, %s", human(msg.size), plural(msg.files, "fichier"))
 		}
+	case adminMsg:
+		return m, m.adminDone(msg)
 	case execMsg:
 		if msg.err != nil {
 			m.warn("Ouverture impossible : " + msg.err.Error())
@@ -247,6 +255,10 @@ func (m *Model) finish(j *Job) {
 	if len(st.Errors) > 0 {
 		m.errs = st.Errors
 		m.warn(s + fmt.Sprintf(", %s (e pour voir)", plural(len(st.Errors), "erreur")))
+		if len(j.denied) > 0 {
+			m.denied = j.denied
+			m.status += ", S pour réessayer en administrateur"
+		}
 		return
 	}
 	if len(j.restore) > 0 {
@@ -413,6 +425,11 @@ func (m *Model) key(k string) tea.Cmd {
 	case "g":
 		return m.input("Aller à", withSlash(p.Path), func(s string) (tea.Cmd, error) {
 			d, err := m.dir(s)
+			if denied(err) {
+				d = filepath.Clean(m.expand(s))
+				m.askAdmin("Accès refusé : "+clean(filepath.Base(d)), d)
+				return nil, nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -444,9 +461,11 @@ func (m *Model) key(k string) tea.Cmd {
 			if err := validName(s); err != nil {
 				return nil, err
 			}
-			if err := os.Mkdir(filepath.Join(p.Path, s), 0o777); err != nil {
-				return nil, fmt.Errorf("%s", frErr(err))
+			dir := filepath.Join(p.Path, s)
+			if err := os.Mkdir(dir, 0o777); err != nil {
+				return nil, frError{err}
 			}
+			likeParent(dir)
 			return m.reload(s), nil
 		})
 	case "u":
@@ -475,7 +494,13 @@ func (m *Model) key(k string) tea.Cmd {
 			return nil
 		}
 		m.open(Dialog{kind: dText, title: "Erreurs de la dernière opération en échec", lines: m.errs, danger: true})
+	case "S":
+		m.askAdmin("Mode administrateur", p.Path)
 	case "o":
+		if isRoot {
+			m.say("Désactivé en administrateur : l'application s'ouvrirait avec les droits root")
+			return nil
+		}
 		if e, ok := p.Current(); ok {
 			path := filepath.Join(p.Path, e.Name)
 			return func() tea.Msg { return execMsg{exec.Command("xdg-open", path).Run()} }
@@ -585,7 +610,7 @@ func (m *Model) dir(s string) (string, error) {
 	s = m.expand(s)
 	fi, err := os.Stat(s)
 	if err != nil {
-		return "", fmt.Errorf("%s", frErr(err))
+		return "", frError{err}
 	}
 	if !fi.IsDir() {
 		return "", fmt.Errorf("ce n'est pas un dossier")
@@ -798,7 +823,7 @@ func (m *Model) rename() tea.Cmd {
 
 func (m *Model) doRename(ps []Pair) (tea.Cmd, error) {
 	if err := RenameBatch(ps); err != nil {
-		return nil, fmt.Errorf("%s", frErr(err))
+		return nil, frError{err}
 	}
 	inv := make([]Pair, len(ps))
 	for i, p := range ps {
@@ -851,12 +876,19 @@ func (m *Model) replan() {
 	}
 }
 
+func withAdminTip(err error) string {
+	if denied(err) {
+		return err.Error() + ". Échap puis S pour passer en administrateur."
+	}
+	return err.Error()
+}
+
 func (m *Model) accept() tea.Cmd {
 	d := &m.dlg
 	id, ok := d.id, d.onOK
 	cmd, err := ok(d.in[0].Value())
 	if err != nil {
-		m.dlg.err = err.Error()
+		m.dlg.err = withAdminTip(err)
 		return nil
 	}
 	if m.dlg.id == id { // l'action a pu ouvrir une autre boîte
@@ -935,7 +967,7 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			cmd, err := m.doRename(d.plan)
 			if err != nil {
-				m.dlg.err = err.Error()
+				m.dlg.err = withAdminTip(err)
 				return nil
 			}
 			m.closeDlg()
@@ -990,7 +1022,9 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 		case "down", "j":
 			d.sel = max(0, min(n-1, d.sel+1))
 		case "d", "delete":
-			if n > 0 {
+			if n > 0 && m.userFavs != "" {
+				d.err = "les favoris se modifient en mode normal"
+			} else if n > 0 {
 				d.paths2 = append(d.paths2[:d.sel:d.sel], d.paths2[d.sel+1:]...)
 				d.sel = max(0, min(d.sel, len(d.paths2)-1))
 				if err := saveFavs(d.paths2); err != nil {
@@ -1072,8 +1106,11 @@ func favFile() (string, error) {
 	return filepath.Join(c, "filou", "favoris"), err
 }
 
-func loadFavs() (out []string) {
+func (m *Model) loadFavs() (out []string) {
 	f, err := favFile()
+	if m.userFavs != "" {
+		f, err = m.userFavs, nil
+	}
 	if err != nil {
 		return
 	}
@@ -1098,12 +1135,16 @@ func saveFavs(l []string) error {
 }
 
 func (m *Model) favs() tea.Cmd {
-	m.open(Dialog{kind: dFavs, title: "Favoris", paths2: loadFavs()})
+	m.open(Dialog{kind: dFavs, title: "Favoris", paths2: m.loadFavs()})
 	return nil
 }
 
 func (m *Model) addFav(p string) {
-	l := loadFavs()
+	if m.userFavs != "" {
+		m.say("Les favoris se modifient en mode normal")
+		return
+	}
+	l := m.loadFavs()
 	for _, x := range l {
 		if x == p {
 			m.say("Déjà dans les favoris")

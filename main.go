@@ -17,6 +17,7 @@ import (
 var version string
 
 func main() {
+	isRoot = os.Geteuid() == 0
 	dirs := os.Args[1:]
 	if len(dirs) > 0 {
 		switch dirs[0] {
@@ -25,6 +26,17 @@ func main() {
 			return
 		case "-v", "--version":
 			fmt.Println("filou", strings.TrimSpace(version))
+			return
+		case "--admin": // lancé par filou à travers sudo, voir admin.go
+			if len(dirs) != 2 {
+				os.Exit(2)
+			}
+			m, err := adminModel(dirs[1])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "filou :", frErr(err))
+				os.Exit(1)
+			}
+			run(m)
 			return
 		}
 	}
@@ -47,6 +59,10 @@ func main() {
 	}
 	m := newModel(dirs[0], dirs[1])
 	m.plugins = findPlugins(pluginDir())
+	run(m)
+}
+
+func run(m *Model) {
 	prog := tea.NewProgram(m)
 	// Fermeture du terminal ou coupure SSH : quitter proprement.
 	hup := make(chan os.Signal, 1)

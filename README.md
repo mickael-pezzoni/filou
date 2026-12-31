@@ -40,6 +40,10 @@ Coche des fichiers puis `r`. L'aperçu se met à jour pendant la saisie, l'exten
 
 L'ordre est celui des noms, dossier par dossier. Une vidéo et ses sous-titres de même nom reçoivent le même numéro. `Ctrl+R` passe à chercher/remplacer, puis aux expressions régulières.
 
+## Dossiers protégés
+
+Quand un dossier est refusé, `filou` propose de continuer avec `sudo`, qui demande le mot de passe lui-même. `S` fait la même chose à tout moment, par exemple après une copie refusée : la sélection est reprise. Le mode administrateur s'affiche en rouge, `q` ramène au mode normal. Il a sa propre corbeille, et les plugins y sont désactivés.
+
 ## À savoir
 
 - La taille des dossiers est calculée en arrière-plan (`…` = en cours, `≥` = une partie est illisible). Si ça fait trop travailler un disque lent, `t` la désactive.

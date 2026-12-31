@@ -49,6 +49,18 @@ type Job struct {
 	mu      sync.Mutex
 	st      Status
 	restore []Pair
+	perm    bool     // un droit manquait pour l'élément en cours
+	denied  []string // éléments à reprendre en administrateur
+}
+
+// noteDenied retient src si un droit a manqué en le traitant.
+func (j *Job) noteDenied(src string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.perm {
+		j.denied = append(j.denied, src)
+		j.perm = false
+	}
 }
 
 type Status struct {
@@ -69,6 +81,11 @@ func (j *Job) Status() Status {
 func (j *Job) set(f func(*Status)) { j.mu.Lock(); f(&j.st); j.mu.Unlock() }
 
 func (j *Job) fail(p string, err error) {
+	if denied(err) {
+		j.mu.Lock()
+		j.perm = true
+		j.mu.Unlock()
+	}
 	j.set(func(s *Status) { s.Errors = append(s.Errors, clean(p)+" : "+clean(frErr(err))) })
 }
 
@@ -179,6 +196,7 @@ func (j *Job) run() {
 			if to := op.Transfer(s, j.Dest, j.Kind == KMove, counted[i]); to != "" {
 				j.restore = append(j.restore, Pair{to, s})
 			}
+			j.noteDenied(s)
 			after := j.Status()
 			if j.ctx.Err() == nil && len(after.Errors) == len(before.Errors) && after.Skipped == before.Skipped {
 				item()
@@ -201,6 +219,7 @@ func (j *Job) run() {
 			}
 			if err != nil {
 				j.fail(s, err)
+				j.noteDenied(s)
 			} else {
 				item()
 			}

@@ -47,6 +47,7 @@ var helpLines = []string{
 	"  t              afficher ou non la taille des dossiers",
 	"  x / e          interrompre les opérations / voir les erreurs",
 	"  Ctrl+R         actualiser",
+	"  S              passer en administrateur (sudo), q pour en sortir",
 	"  q              quitter",
 }
 
@@ -137,6 +138,9 @@ func (m *Model) panel(side, w int) string {
 	border, title := sLine, sDim.Bold(true)
 	if active {
 		border, title = lipgloss.NewStyle().Foreground(cAccent), sDir
+		if isRoot {
+			border = lipgloss.NewStyle().Foreground(cBad)
+		}
 	}
 	// Seul le dossier courant ressort dans le chemin.
 	head := fitLeft(clean(tilde(p.Path)), in-4)
@@ -345,6 +349,10 @@ func (m *Model) statusLine() string {
 func (m *Model) hints() string {
 	h := []string{"Espace", "cocher", "c", "copier", "m", "déplacer", "d", "corbeille", "r", "renommer", "/", "filtrer", "u", "annuler", "?", "aide", "q", "quitter"}
 	s := " "
+	if isRoot {
+		s = sBad.Reverse(true).Render(" ADMINISTRATEUR ") + "  "
+		h = append([]string{"q", "quitter"}, h[:len(h)-2]...)
+	}
 	for i := 0; i < len(h); i += 2 {
 		n := sKey.Render(h[i]) + " " + sDim.Render(h[i+1])
 		if ansi.StringWidth(s)+ansi.StringWidth(n) > m.w {
