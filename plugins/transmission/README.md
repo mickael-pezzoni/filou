@@ -4,6 +4,8 @@ Affiche à côté de chaque torrent `complet` ou son avancement (`73 %`), y comp
 
 `orphelin` signale ce qui se trouve dans un dossier de téléchargement mais n'appartient plus à aucun torrent. Cela ne dit pas si le fichier sert ailleurs (Jellyfin, par exemple). Dans le doute, rien n'est signalé : fichier caché, même nom qu'un torrent situé ailleurs, ou liste de torrents vide.
 
+Dans `filou`, `p` puis « Cocher les orphelins » les ajoute à la sélection du dossier affiché.
+
 ## Installer
 
 Sur la machine où tourne `filou` (remplace `amd64` par `arm64` si besoin) :

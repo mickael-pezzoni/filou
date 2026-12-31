@@ -114,6 +114,10 @@ func TestMarks(t *testing.T) {
 	check(see(tmp), map[string]string{"reste.mkv": o})
 	check(see(filepath.Join(tmp, "Série")), map[string]string{"ajout.srt": o, "e1.mkv": "complet/green"})
 	check(see(filepath.Dir(d)), map[string]string{filepath.Base(d): ""}) // hors des téléchargements
+	l, _ := (&Client{conf: conf}).marks(d)
+	if r := pickOrphans(l); len(r.Select) != 2 || r.Select[0] != "seul.mkv" || r.Select[1] != "vieux" {
+		t.Fatal(r)
+	}
 	empty = true
 	check(see(d), map[string]string{"seul.mkv": ""})
 

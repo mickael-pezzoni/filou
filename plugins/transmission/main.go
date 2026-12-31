@@ -2,7 +2,8 @@
 //
 //	transmission --init     écrit la configuration à partir du container Docker
 //	transmission            vérifie la connexion et la correspondance des dossiers
-//	transmission <dossier>  répond à filou (voir PLUGINS.md)
+//	transmission <dossier>, --actions, --action orphelins <dossier>
+//	                        répond à filou (voir PLUGINS.md)
 //
 // Utilise l'ancien format RPC, compris par Transmission 2.80 à 4.x.
 package main
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"time"
 )
+
+const orphan = "orphelin"
 
 // Volume fait correspondre un dossier du serveur à un dossier du container.
 type Volume struct{ Host, Inside string }
@@ -78,6 +81,14 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "--init" {
 		return initConf(file)
 	}
+	if len(args) == 1 && args[0] == "--actions" {
+		fmt.Println(`[{"id":"orphelins","title":"Cocher les orphelins de ce dossier"}]`)
+		return nil
+	}
+	pick := len(args) == 3 && args[0] == "--action" && args[1] == "orphelins"
+	if pick {
+		args = args[2:]
+	}
 	if len(args) > 1 || len(args) == 1 && !filepath.IsAbs(args[0]) {
 		return errors.New("usage : transmission [--init | /dossier]")
 	}
@@ -100,7 +111,28 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if pick {
+		return json.NewEncoder(os.Stdout).Encode(pickOrphans(marks))
+	}
 	return json.NewEncoder(os.Stdout).Encode(marks)
+}
+
+type Result struct {
+	Select  []string `json:"select"`
+	Message string   `json:"message"`
+}
+
+func pickOrphans(marks []Mark) Result {
+	r := Result{Select: []string{}}
+	for _, k := range marks {
+		if k.Badge == orphan {
+			r.Select = append(r.Select, k.Name)
+		}
+	}
+	if len(r.Select) == 0 {
+		r.Message = "Aucun orphelin dans ce dossier"
+	}
+	return r
 }
 
 // --- Configuration
@@ -479,7 +511,7 @@ func (c *Client) marks(dir string) ([]Mark, error) {
 		return nil, err
 	}
 	for _, n := range orphans {
-		out[n] = Mark{Name: n, Badge: "orphelin", Color: "gray", Info: "absent de Transmission"}
+		out[n] = Mark{Name: n, Badge: orphan, Color: "gray", Info: "absent de Transmission"}
 	}
 	l := make([]Mark, 0, len(out))
 	for _, k := range out {

@@ -22,8 +22,9 @@ const (
 	dRename           // renommage en masse
 	dConflict         // que faire des doublons
 	dFavs
-	dSel  // contenu de la sélection
-	dText // aide, infos, erreurs
+	dActions // actions des plugins
+	dSel     // contenu de la sélection
+	dText    // aide, infos, erreurs
 	dFilter
 )
 
@@ -54,7 +55,8 @@ type Dialog struct {
 	job    *Job
 	run    func() tea.Cmd
 	plan   []Pair
-	paths2 []string // favoris ou sélection
+	paths2 []string // favoris, sélection ou actions
+	acts   []Action
 }
 
 type tickMsg struct{}
@@ -171,6 +173,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case marksMsg:
 		m.gotMarks(msg)
+	case actionsMsg:
+		m.gotActions(msg)
+	case resultMsg:
+		m.gotResult(msg)
 	case pluginTickMsg:
 		return m, tea.Batch(m.pluginTick(), m.askPlugins(m.p[0].Path, m.p[1].Path))
 	case dirSizeMsg:
@@ -442,6 +448,8 @@ func (m *Model) key(k string) tea.Cmd {
 			return nil
 		}
 		return p.load(m.act, filepath.Join(t, "files"), "", false)
+	case "p":
+		return m.pluginMenu()
 	case "b":
 		return m.favs()
 	case "B":
@@ -1012,6 +1020,26 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.closeDlg()
 			return m.cur().load(m.act, filepath.Dir(to), filepath.Base(to), false)
 		case "v", "q":
+			m.closeDlg()
+		}
+	case dActions:
+		n := len(d.acts)
+		switch k {
+		case "up", "k":
+			d.sel = max(0, d.sel-1)
+		case "down", "j":
+			d.sel = min(n-1, d.sel+1)
+		case "enter", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+			i := d.sel
+			if k != "enter" {
+				i = int(k[0] - '1')
+			}
+			if i < n {
+				a := d.acts[i]
+				m.closeDlg()
+				return m.runAction(a)
+			}
+		case "p", "q":
 			m.closeDlg()
 		}
 	case dFavs:

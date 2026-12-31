@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -71,28 +72,34 @@ func findPlugins(dir string) (out []*Plugin) {
 	return
 }
 
-func (pl *Plugin) ask(dir string) (map[string]Mark, error) {
+// call lance le plugin et lit sa réponse JSON dans out.
+func (pl *Plugin) call(out any, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), pluginTimeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, pl.path, dir)
+	c := exec.CommandContext(ctx, pl.path, args...)
 	c.WaitDelay = time.Second
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	b, err := c.Output()
 	if ctx.Err() != nil {
-		return nil, errors.New("pas de réponse")
+		return errors.New("pas de réponse")
 	}
 	if err != nil {
 		if s, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n"); s != "" {
-			return nil, errors.New(s)
+			return errors.New(s)
 		}
-		return nil, err
+		return err
 	}
+	if len(bytes.TrimSpace(b)) > 0 && json.Unmarshal(b, out) != nil {
+		return errors.New("réponse illisible")
+	}
+	return nil
+}
+
+func (pl *Plugin) ask(dir string) (map[string]Mark, error) {
 	var l []Mark
-	if len(bytes.TrimSpace(b)) > 0 {
-		if err := json.Unmarshal(b, &l); err != nil {
-			return nil, errors.New("réponse illisible")
-		}
+	if err := pl.call(&l, dir); err != nil {
+		return nil, err
 	}
 	out := map[string]Mark{}
 	for _, k := range l {
@@ -189,4 +196,117 @@ func (k Mark) style() lipgloss.Style {
 		return sBad
 	}
 	return sDim
+}
+
+// Action est une commande proposée par un plugin dans le menu « p ».
+type Action struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	pl    *Plugin
+}
+
+// Result est ce que répond un plugin après une action.
+type Result struct {
+	Select  []string `json:"select"`  // noms à cocher dans le dossier
+	Message string   `json:"message"` // texte affiché en bas de l'écran
+}
+
+type actionsMsg struct {
+	dir  string
+	acts []Action
+}
+type resultMsg struct {
+	act Action
+	dir string
+	res Result
+	err error
+}
+
+// pluginMenu demande aux plugins leurs actions, puis ouvre le menu.
+func (m *Model) pluginMenu() tea.Cmd {
+	if len(m.plugins) == 0 {
+		m.say("Aucun plugin actif")
+		return nil
+	}
+	pls, dir := m.plugins, m.cur().Path
+	return func() tea.Msg {
+		got := make([][]Action, len(pls))
+		var wg sync.WaitGroup
+		for i, pl := range pls {
+			wg.Go(func() {
+				// Un plugin sans action peut répondre n'importe quoi : l'ignorer.
+				if pl.call(&got[i], "--actions") != nil {
+					got[i] = nil
+				}
+			})
+		}
+		wg.Wait()
+		r := actionsMsg{dir: dir}
+		for i, l := range got {
+			for _, a := range l {
+				if a.ID != "" && a.Title != "" {
+					a.pl = pls[i]
+					r.acts = append(r.acts, a)
+				}
+			}
+		}
+		return r
+	}
+}
+
+func (m *Model) gotActions(r actionsMsg) {
+	if m.dlg.kind != dNone || r.dir != m.cur().Path {
+		return // l'utilisateur est passé à autre chose
+	}
+	if len(r.acts) == 0 {
+		m.say("Les plugins ne proposent aucune action")
+		return
+	}
+	d := Dialog{kind: dActions, title: "Actions des plugins", acts: r.acts}
+	for _, a := range r.acts {
+		d.paths2 = append(d.paths2, a.pl.name+" : "+clean(a.Title))
+	}
+	m.open(d)
+}
+
+func (m *Model) runAction(a Action) tea.Cmd {
+	dir := m.cur().Path
+	m.say(clean(a.Title) + "…")
+	return func() tea.Msg {
+		r := resultMsg{act: a, dir: dir}
+		r.err = a.pl.call(&r.res, "--action", a.ID, dir)
+		return r
+	}
+}
+
+func (m *Model) gotResult(r resultMsg) {
+	if r.err != nil {
+		m.warn("Plugin " + r.act.pl.name + " : " + clean(r.err.Error()))
+		return
+	}
+	p := m.cur()
+	if p.Path != r.dir {
+		p = m.other()
+	}
+	if p.Path != r.dir {
+		m.say("Action abandonnée : tu as changé de dossier")
+		return
+	}
+	want := map[string]bool{}
+	for _, n := range r.res.Select {
+		want[n] = true
+	}
+	n := 0
+	for _, e := range p.View { // ne jamais cocher un élément masqué
+		if want[e.Name] && m.sel.add(filepath.Join(p.Path, e.Name), e) {
+			n++
+		}
+	}
+	s := clean(r.res.Message)
+	if n > 0 {
+		s = strings.TrimPrefix(s+", "+plural(n, "élément coché"), ", ")
+	} else if s == "" {
+		s = "Rien à cocher dans ce dossier"
+	}
+	m.say(s)
 }

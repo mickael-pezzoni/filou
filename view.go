@@ -46,6 +46,7 @@ var helpLines = []string{
 	"  s / .          changer le tri / fichiers cachés",
 	"  t              afficher ou non la taille des dossiers",
 	"  x / e          interrompre les opérations / voir les erreurs",
+	"  p              actions des plugins",
 	"  Ctrl+R         actualiser",
 	"  S              passer en administrateur (sudo), q pour en sortir",
 	"  q              quitter",
@@ -430,7 +431,7 @@ func (m *Model) dialog() string {
 			}
 		}
 		keys = "Entrée choisir   Échap annuler"
-	case dFavs, dSel:
+	case dFavs, dSel, dActions:
 		if len(d.paths2) == 0 {
 			add("Aucun favori. Appuie sur B dans un dossier pour l'ajouter.")
 		}
@@ -438,7 +439,7 @@ func (m *Model) dialog() string {
 		top := max(0, d.sel-rows+1)
 		for i := top; i < min(len(d.paths2), top+rows); i++ {
 			n := " "
-			if i < 9 && d.kind == dFavs {
+			if i < 9 && d.kind != dSel {
 				n = fmt.Sprint(i + 1)
 			}
 			s := " " + n + "  " + fitLeft(clean(d.paths2[i]), in-5)
@@ -451,6 +452,9 @@ func (m *Model) dialog() string {
 		keys = "Entrée ouvrir   d retirer   Échap fermer"
 		if d.kind == dSel {
 			keys = "Entrée aller au dossier   Espace retirer   Échap fermer"
+		}
+		if d.kind == dActions {
+			keys = "Entrée lancer   Échap fermer"
 		}
 	case dText:
 		end := min(len(d.lines), d.scroll+m.textRows())

@@ -18,7 +18,23 @@ Un plugin est un programme exécutable, dans n'importe quel langage, placé dans
 - Au-delà de 8 secondes, le plugin est arrêté.
 - Un plugin tourne avec tes droits : n'installe que ceux en qui tu as confiance.
 
-Exemple, qui signale les fichiers vides :
+## Proposer des actions (facultatif)
+
+La touche `p` ouvre le menu des actions de tous les plugins. Pour y figurer, réponds à deux autres appels :
+
+- `plugin --actions` : la liste des actions.
+
+      [{"id": "vides", "title": "Cocher les fichiers vides"}]
+
+- `plugin --action vides /le/dossier` : l'action a été choisie. `select` donne les noms à cocher, `message` un texte à afficher ; les deux sont facultatifs.
+
+      {"select": ["a.txt", "b.txt"], "message": "Analyse terminée"}
+
+`filou` ajoute ces éléments à la sélection s'ils sont visibles dans la liste. Il ne les supprime ni ne les déplace : c'est à toi d'agir ensuite.
+
+## Exemple
+
+Ce plugin signale les fichiers vides :
 
     #!/bin/sh
     cd "$1" || exit 1

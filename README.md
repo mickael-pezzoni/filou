@@ -25,6 +25,7 @@ Puis :
 | `r` | renommer ; si plusieurs éléments sont cochés, avec un masque comme `Episodes {n}` |
 | `/` | filtrer |
 | `u` | annuler |
+| `p` | actions des plugins |
 | `?` | toutes les touches |
 
 ## Renommer en masse

@@ -84,3 +84,35 @@ func TestPluginBadgeInView(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginActions(t *testing.T) {
+	d := t.TempDir()
+	script(t, d, "a", `case $1 in
+--actions) echo '[{"id":"vieux","title":"Cocher les vieux"},{"id":""}]' ;;
+--action) [ "$2 $3" = "vieux /films" ] && echo '{"select":["x","masqué","../y"]}' ;;
+esac
+`)
+	script(t, d, "b", "exit 1\n")                   // sans action
+	script(t, d, "c", `echo '[{"name":"z"}]'`+"\n") // répond toujours des badges
+
+	m := newModel("/films", "/autre")
+	m.plugins = findPlugins(d)
+	m.p[0].View = []Entry{{Name: "x"}, {Name: "y"}}
+	m.p[0].All = append([]Entry{{Name: "masqué"}}, m.p[0].View...)
+	m.Update(m.key("p")())
+	if m.dlg.kind != dActions || len(m.dlg.acts) != 1 || m.dlg.paths2[0] != "a : Cocher les vieux" {
+		t.Fatalf("%+v", m.dlg)
+	}
+	m.Update(m.runAction(m.dlg.acts[0])())
+	if _, ok := m.sel["/films/x"]; !ok || len(m.sel) != 1 || m.status != "1 élément coché" {
+		t.Fatal(m.sel, m.status)
+	}
+	// Réponse arrivée après un changement de dossier : ne rien cocher.
+	m.sel = Selection{}
+	r := m.runAction(m.dlg.acts[0])()
+	m.p[0].Path = "/ailleurs"
+	m.Update(r)
+	if len(m.sel) != 0 {
+		t.Fatal(m.sel)
+	}
+}
