@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,7 +34,6 @@ type dupFile struct {
 	Path  string
 	Size  int64
 	Mtime time.Time
-	Dev   uint64
 	Links uint64 // au-delà de 1, supprimer ce chemin ne libère rien
 	Mark  bool
 }
@@ -158,8 +156,7 @@ func keepFirst(a, b *dupFile) bool {
 func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 	out := map[int64][]*dupFile{}
 	seen := map[[2]uint64]bool{}
-	mounts := map[uint64]int64{} // type de chaque système de fichiers, -1 : fictif
-	trash, _ := homeTrash()
+	mounts := map[uint64]int64{} // type de chaque système de fichiers
 	for _, root := range s.Roots {
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			root = r
@@ -172,7 +169,7 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 				*unread++
 				return nil
 			}
-			if p != root && (!s.hidden && strings.HasPrefix(d.Name(), ".") || d.IsDir() && (p == trash || strings.HasPrefix(d.Name(), ".Trash"))) {
+			if p != root && (!s.hidden && strings.HasPrefix(d.Name(), ".") || d.IsDir() && isTrash(p)) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -192,15 +189,10 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 			dev := uint64(sys.Dev)
 			if d.IsDir() {
 				if _, ok := mounts[dev]; !ok {
-					var st unix.Statfs_t
-					if unix.Statfs(p, &st) == nil {
-						mounts[dev] = int64(st.Type)
-						if st.Blocks == 0 { // /proc, /sys...
-							mounts[dev] = -1
-						}
-					}
+					mounts[dev] = fsType(p)
 				}
-				if mounts[dev] == -1 {
+				switch mounts[dev] {
+				case unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC: // fichiers fictifs
 					return filepath.SkipDir
 				}
 				return nil
@@ -217,11 +209,38 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 				return nil
 			}
 			seen[id] = true
-			out[fi.Size()] = append(out[fi.Size()], &dupFile{Path: p, Size: fi.Size(), Mtime: fi.ModTime(), Dev: dev, Links: uint64(sys.Nlink)})
+			out[fi.Size()] = append(out[fi.Size()], &dupFile{Path: p, Size: fi.Size(), Mtime: fi.ModTime(), Links: uint64(sys.Nlink)})
 			return nil
 		})
 	}
 	return out
+}
+
+// isTrash reconnaît une corbeille, y compris celle d'un autre utilisateur :
+// ce qu'elle contient ne doit pas passer pour l'exemplaire à garder.
+func isTrash(p string) bool {
+	n := filepath.Base(p)
+	return strings.HasPrefix(n, ".Trash") || n == "Trash" && exists(filepath.Join(p, "files")) && exists(filepath.Join(p, "info"))
+}
+
+func fsType(p string) int64 {
+	var st unix.Statfs_t
+	if unix.Statfs(p, &st) != nil {
+		return 0
+	}
+	return int64(st.Type)
+}
+
+// trueInodes dit si p est sur un disque local ordinaire, où deux fichiers
+// distincts ont toujours des numéros distincts. Ce n'est pas garanti sur un
+// partage réseau, un regroupement de disques ou une superposition.
+var trueInodes = func(p string) bool {
+	switch fsType(p) {
+	case unix.EXT4_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.TMPFS_MAGIC,
+		unix.F2FS_SUPER_MAGIC, unix.EXFAT_SUPER_MAGIC, unix.MSDOS_SUPER_MAGIC, 0x2fc12fc1: // ZFS
+		return true
+	}
+	return false
 }
 
 // behindPool identifie le vrai fichier derrière un regroupement de disques
@@ -439,36 +458,59 @@ func (s *DupSearch) guard() func(string) error {
 			if !k.same() {
 				continue
 			}
-			if k.Dev == x.f.Dev {
+			if trueInodes(p) && trueInodes(k.Path) {
+				return nil // la recherche a déjà écarté les numéros identiques
+			}
+			same, e := aliased(p, k.Path)
+			if e != nil {
+				return e
+			}
+			if !same {
 				return nil
 			}
-			if err = distinct(p, k.Path); err == nil {
-				return nil
-			}
+			err = errors.New("c'est le même fichier que l'autre exemplaire, laissé en place")
 		}
 		return err
 	}
 }
 
-// distinct vérifie que p et keep, sur deux systèmes de fichiers, ne sont pas un
-// seul fichier vu par deux chemins : renommer l'un ne doit pas toucher l'autre.
-func distinct(p, keep string) error {
-	tmp := filepath.Join(filepath.Dir(p), fmt.Sprintf(".filou-%08x", rand.Uint32()))
-	if err := renameNoReplace(p, tmp); err != nil {
-		return err
-	}
+// aliased dit si p et keep sont un seul fichier vu par deux chemins : renommer
+// l'un un instant ferait alors disparaître l'autre. Le nom provisoire reste
+// lisible, au cas où la machine s'arrêterait à ce moment-là.
+func aliased(p, keep string) (bool, error) {
 	// Ouvrir plutôt que consulter : un disque réseau peut répondre de mémoire.
-	r, err := openDup(keep)
-	if err == nil {
-		r.Close()
+	// Et ne pas attendre sans fin un serveur qui ne répond plus.
+	open := func() error {
+		c := make(chan error, 1)
+		go func() {
+			r, err := openDup(keep)
+			if err == nil {
+				r.Close()
+			}
+			c <- err
+		}()
+		select {
+		case err := <-c:
+			return err
+		case <-time.After(10 * time.Second):
+			return errors.New("l'autre exemplaire ne répond pas, laissé en place")
+		}
 	}
+	if err := open(); err != nil {
+		return false, err
+	}
+	tmp := p + ".filou-verif"
+	if err := renameNoReplace(p, tmp); err != nil {
+		return false, err
+	}
+	err := open()
 	if e := renameNoReplace(tmp, p); e != nil {
-		return fmt.Errorf("renommé en %s : %w", filepath.Base(tmp), e)
+		return false, fmt.Errorf("renommé en « %s » : %w", filepath.Base(tmp), e)
 	}
-	if err != nil {
-		return errors.New("c'est le même fichier que l'autre exemplaire, laissé en place")
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
 	}
-	return nil
+	return false, err
 }
 
 // --- Interface ---
@@ -480,11 +522,21 @@ func (m *Model) dups() tea.Cmd {
 	if m.dup != nil && !m.dup.Running {
 		m.dup.refresh()
 	}
-	if m.searching() || m.dup != nil && len(m.dup.Groups) > 0 && !m.dirChecked() {
+	if m.searching() || m.dup != nil && len(m.dup.Groups) > 0 && !m.dirChecked() && m.dup.covers(m.cur().Path) {
 		m.open(Dialog{kind: dDup, title: "Fichiers en double"})
 		return nil
 	}
 	return m.newDups()
+}
+
+// covers dit si dir fait partie des dossiers fouillés.
+func (s *DupSearch) covers(dir string) bool {
+	for _, r := range s.Roots {
+		if dir == r || strings.HasPrefix(dir, withSlash(r)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) dirChecked() bool {

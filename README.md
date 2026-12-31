@@ -47,6 +47,7 @@ L'ordre est celui des noms, dossier par dossier. Une vidéo et ses sous-titres d
 `f` cherche les fichiers identiques dans le dossier affiché et ses sous-dossiers, ou dans les dossiers cochés. `a` coche tous les exemplaires sauf un, puis `d` les met à la corbeille ou `D` les supprime.
 
 - Deux fichiers ne sont dits identiques qu'après lecture complète. Sur de gros fichiers c'est long : `Échap` laisse la recherche continuer pendant que tu utilises `filou`, `x` l'arrête et montre ce qui est déjà trouvé.
+- `f` rouvre les derniers résultats tant que tu restes dans les dossiers fouillés, `r` relance la recherche.
 - Un exemplaire est toujours gardé, et sa présence est revérifiée juste avant chaque suppression.
 - Les fichiers de moins de 1 Mo sont ignorés, et les fichiers cachés aussi, sauf s'ils sont affichés (`.`).
 - « lié ailleurs » : le fichier a un autre nom sur le disque (lien physique), le supprimer ne libère rien.

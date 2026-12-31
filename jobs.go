@@ -63,7 +63,8 @@ type Job struct {
 func (j *Job) noteDenied(src string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.perm {
+	// Pas avec guard : le mode administrateur referait l'opération sans vérifier.
+	if j.perm && j.guard == nil {
 		j.denied = append(j.denied, src)
 		j.perm = false
 	}

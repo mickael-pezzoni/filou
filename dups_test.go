@@ -97,12 +97,69 @@ func TestDupsGuard(t *testing.T) {
 	if s.refresh(); len(s.Groups) != 0 {
 		t.Fatal("plus de doublon")
 	}
-	// Un seul fichier vu par deux chemins.
-	os.Symlink(d, o+"/vue")
-	if distinct(b, o+"/vue/bb") == nil {
-		t.Fatal("même fichier non détecté")
+}
+
+// Un seul fichier vu par deux chemins, là où les numéros ne sont pas fiables.
+func TestDupsAlias(t *testing.T) {
+	old := trueInodes
+	trueInodes = func(string) bool { return false }
+	defer func() { trueInodes = old }()
+	d := t.TempDir()
+	a := put(t, d+"/vrai/a", big("a"))
+	os.Symlink(d+"/vrai", d+"/vue")
+	fi, _ := os.Stat(a)
+	mk := func(p string, mark bool) *dupFile {
+		return &dupFile{Path: p, Size: fi.Size(), Mtime: fi.ModTime(), Mark: mark}
 	}
+	s := &DupSearch{Groups: []dupGroup{{mk(d+"/vue/a", false), mk(a, true)}}}
+	st := do(&Job{Kind: KDelete, Sources: []string{a}, guard: s.guard()})
+	if len(st.Errors) != 1 || !strings.Contains(st.Errors[0], "même fichier") {
+		t.Fatal(st.Errors)
+	}
+	want(t, a, big("a"))
+	noParts(t, d)
+	// Avec un vrai second exemplaire, la suppression est permise.
+	b := put(t, d+"/b", big("a"))
+	os.Chtimes(b, fi.ModTime(), fi.ModTime())
+	s.Groups[0] = append(s.Groups[0], mk(b, false))
+	clear(t, do(&Job{Kind: KDelete, Sources: []string{a}, guard: s.guard()}))
+	gone(t, a)
 	want(t, b, big("a"))
+}
+
+func TestDupsTrash(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/u/share/Trash/files/film", big("a"))
+	put(t, d+"/u/share/Trash/info/film.trashinfo", "x")
+	put(t, d+"/film (2)", big("a"))
+	if s := search(true, d); len(s.Groups) != 0 {
+		t.Fatal("corbeille fouillée")
+	}
+}
+
+func TestDupsNoAdminRetry(t *testing.T) {
+	j := &Job{Kind: KDelete, Sources: []string{"/x"}, guard: func(string) error { return os.ErrPermission }}
+	if st := do(j); len(st.Errors) != 1 || len(j.denied) != 0 {
+		t.Fatal(st.Errors, j.denied)
+	}
+}
+
+func TestDupsOtherFolder(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/x/1", big("a"))
+	put(t, d+"/x/s/2", big("a"))
+	m := newModel(d+"/x", d)
+	m.dups()
+	first := m.dup
+	m.Update(first.run())
+	m.p[0].Path = d + "/x/s"
+	if m.dups(); m.dup != first {
+		t.Fatal("les résultats devaient être rouverts")
+	}
+	m.p[0].Path = d + "/xy"
+	if m.dups(); m.dup == first {
+		t.Fatal("nouvelle recherche attendue")
+	}
 }
 
 func TestDupsStop(t *testing.T) {
