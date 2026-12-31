@@ -121,6 +121,7 @@ func adminModel(file string) (*Model, error) {
 	}
 	os.Unsetenv("XDG_DATA_HOME")
 	os.Unsetenv("XDG_CONFIG_HOME")
+	os.Unsetenv("XDG_STATE_HOME")
 	for i, d := range st.Dirs {
 		for d != "/" {
 			if _, err := os.ReadDir(d); err == nil {

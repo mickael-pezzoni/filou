@@ -52,8 +52,10 @@ Quand un dossier est refusé, `filou` propose de continuer avec `sudo`, qui dema
 - La sélection est gardée d'un dossier à l'autre et commune aux deux panneaux : coche des fichiers à plusieurs endroits, puis agis une seule fois.
 - La corbeille reste sur le même disque : l'espace n'est libéré qu'après suppression définitive (`T` ouvre la corbeille, puis `D`).
 - Rien n'est écrasé sans demander. Lors d'un déplacement entre disques, un original n'est effacé qu'une fois sa copie complète.
-- Quitter interrompt les opérations. Pour une longue copie en SSH, lance `filou` dans `tmux`.
-- `u` ne vaut que pour la session en cours, et pas pour les copies, remplacements, fusions ou suppressions définitives.
+- Les copies et les déplacements entre disques continuent si tu quittes `filou` ou si la connexion SSH tombe. Rouvre `filou` pour suivre l'avancement, voir le résultat ou interrompre (`x`). Les autres opérations s'arrêtent en quittant.
+- Un transfert ne survit pas à l'arrêt de la machine : `filou` le signale à la réouverture. Relance-le en ignorant les doublons pour le terminer.
+- Sur les rares serveurs réglés avec `KillUserProcesses=yes` (systemd), la déconnexion arrête aussi l'arrière-plan. `sudo loginctl enable-linger <utilisateur>` l'évite.
+- `u` ne vaut que pour la session en cours (ou un déplacement fini en arrière-plan), et pas pour les copies, remplacements, fusions ou suppressions définitives.
 - Les droits et dates sont conservés, pas les attributs étendus ni les ACL.
 
 ## Plugins

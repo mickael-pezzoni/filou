@@ -83,6 +83,8 @@ type Model struct {
 	jobs     []*Job // en attente ou en cours
 	undo     []*Undo
 	errs     []string
+	unseen   []string // résultats d'arrière-plan pas encore vus
+	news     []string // résumé de ce qui s'est fini filou fermé
 	status   string
 	bad      bool
 	ticking  bool
@@ -103,7 +105,7 @@ func (m *Model) cur() *Panel   { return m.p[m.act] }
 func (m *Model) other() *Panel { return m.p[1-m.act] }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll(), m.pluginTick(), tea.RequestBackgroundColor)
+	return tea.Batch(m.p[0].load(0, m.p[0].Path, "", true), m.p[1].load(1, m.p[1].Path, "", true), m.waitJob(), poll(), m.pluginTick(), tea.RequestBackgroundColor, m.firstTick())
 }
 
 func (m *Model) waitJob() tea.Cmd { return func() tea.Msg { return jobDoneMsg{<-m.q.done} } }
@@ -119,16 +121,45 @@ func (m *Model) reload(focus string) tea.Cmd {
 	return tea.Batch(m.cur().load(m.act, m.cur().Path, focus, true), m.other().load(1-m.act, m.other().Path, "", true))
 }
 
-func (m *Model) cancelAll() {
+func (m *Model) firstTick() tea.Cmd {
+	if m.ticking {
+		return tick()
+	}
+	return nil
+}
+
+func (m *Model) cancelAll() (err error) {
 	for _, j := range m.jobs {
-		j.cancel()
+		if e := j.stop(); e != nil {
+			err = e
+		}
+	}
+	return
+}
+
+// local renvoie les opérations qui s'arrêteraient avec filou.
+func (m *Model) local() (out []*Job) {
+	for _, j := range m.jobs {
+		if j.bg == "" {
+			out = append(out, j)
+		}
+	}
+	return
+}
+
+func (m *Model) cancelLocal() {
+	for _, j := range m.local() {
+		j.stop()
 	}
 }
 
 func (m *Model) start(j *Job) tea.Cmd {
-	m.q.Add(j)
+	err := m.q.Add(j)
 	m.jobs = append(m.jobs, j)
 	m.status = ""
+	if err != nil {
+		m.warn("Arrière-plan impossible (" + frErr(err) + ") : garde filou ouvert")
+	}
 	m.denied = nil
 	if j.Kind != KUndo {
 		m.sel = Selection{}
@@ -227,6 +258,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.warn("Ouverture impossible : " + msg.err.Error())
 		}
 	case tea.KeyPressMsg:
+		m.markSeen()
 		if m.dlg.kind != dNone {
 			return m, m.dialogKey(msg)
 		}
@@ -247,6 +279,9 @@ func (m *Model) finish(j *Job) {
 		}
 	}
 	m.touched(j)
+	if j.bg != "" {
+		m.unseen = append(m.unseen, j.bg)
+	}
 	st, v := j.Status(), verbs[j.Kind]
 	if len(j.restore) > 0 {
 		m.undo = append(m.undo, &Undo{Label: v[0], Pairs: j.restore, Trash: j.Kind == KTrash})
@@ -257,6 +292,10 @@ func (m *Model) finish(j *Job) {
 	}
 	if st.Cancelled {
 		s += ", interrompu"
+	}
+	if j.away {
+		m.finishedAway(j, st, s)
+		return
 	}
 	if len(st.Errors) > 0 {
 		m.errs = st.Errors
@@ -269,6 +308,23 @@ func (m *Model) finish(j *Job) {
 	}
 	if len(j.restore) > 0 {
 		s += " (u pour annuler)"
+	}
+	m.say(s)
+}
+
+// finishedAway résume ce qui s'est fini pendant que filou était fermé, sans
+// qu'une opération réussie cache les erreurs d'une autre.
+func (m *Model) finishedAway(j *Job, st Status, s string) {
+	if n := len(st.Errors); n > 0 {
+		m.errs = append(m.errs, st.Errors...)
+		m.denied = append(m.denied, j.denied...)
+		s += ", " + plural(n, "erreur")
+	}
+	m.news = append(m.news, s)
+	s = "Fini en ton absence · " + strings.Join(m.news, " · ")
+	if len(m.errs) > 0 {
+		m.warn(s + " (e pour voir)")
+		return
 	}
 	m.say(s)
 }
@@ -493,7 +549,9 @@ func (m *Model) key(k string) tea.Cmd {
 			return nil
 		}
 		m.confirm("Interrompre les opérations en cours ?", []string{plural(len(m.jobs), "opération") + ". Ce qui est déjà terminé reste en place."}, true, func(string) (tea.Cmd, error) {
-			m.cancelAll()
+			if err := m.cancelAll(); err != nil {
+				return nil, frError{err}
+			}
 			return nil, nil
 		})
 	case "e":
@@ -519,11 +577,28 @@ func (m *Model) key(k string) tea.Cmd {
 		if len(m.jobs) == 0 {
 			return tea.Quit
 		}
-		m.confirm("Quitter ?", []string{plural(len(m.jobs), "opération") + " en cours : elles seront interrompues."}, true, func(string) (tea.Cmd, error) {
+		m.confirm("Quitter ?", m.quitLines(), len(m.local()) > 0, func(string) (tea.Cmd, error) {
 			return tea.Quit, nil
 		})
 	}
 	return nil
+}
+
+// quitLines dit ce que deviennent les opérations en cours.
+func (m *Model) quitLines() (l []string) {
+	n := len(m.local())
+	if bg := len(m.jobs) - n; bg > 0 {
+		l = append(l, plural(bg, "transfert")+" en cours : la suite se fait en arrière-plan.")
+		if m.userFavs != "" { // ouvert avec S
+			l = append(l, "Pour voir où ça en est, repasse en administrateur avec S.")
+		} else {
+			l = append(l, "Rouvre filou pour voir où ça en est.")
+		}
+	}
+	if n > 0 {
+		l = append(l, plural(n, "opération")+" en cours : interruption en quittant.")
+	}
+	return
 }
 
 func withSlash(p string) string { return strings.TrimSuffix(p, "/") + "/" }

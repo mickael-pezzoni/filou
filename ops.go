@@ -35,6 +35,7 @@ type Op struct {
 	onBytes func(int64) // octets copiés
 	onTotal func(int64) // octets ajoutés au total prévu
 	onFile  func(string)
+	onPart  func(string) // copie partielle en cours, "" ensuite
 	onSkip  func(string)
 	onError func(string, error)
 }
@@ -305,6 +306,8 @@ func (o *Op) copy(src, dst string, remove bool) bool {
 	}
 
 	tmp := filepath.Join(filepath.Dir(dst), fmt.Sprintf(".filou-%08x.part", rand.Uint32()))
+	o.onPart(tmp)
+	defer o.onPart("")
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
 		var target string

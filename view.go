@@ -49,7 +49,7 @@ var helpLines = []string{
 	"  p              actions des plugins",
 	"  Ctrl+R         actualiser",
 	"  S              passer en administrateur (sudo), q pour en sortir",
-	"  q              quitter",
+	"  q              quitter (les copies continuent en arrière-plan)",
 }
 
 // fit coupe ou complète s pour occuper exactement w colonnes.

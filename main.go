@@ -27,6 +27,15 @@ func main() {
 		case "-v", "--version":
 			fmt.Println("filou", strings.TrimSpace(version))
 			return
+		case "--worker": // copie en arrière-plan, voir background.go
+			if len(dirs) != 2 {
+				os.Exit(2)
+			}
+			if err := runWorker(dirs[1]); err != nil {
+				fmt.Fprintln(os.Stderr, "filou :", frErr(err))
+				os.Exit(1)
+			}
+			return
 		case "--admin": // lancé par filou à travers sudo, voir admin.go
 			if len(dirs) != 2 {
 				os.Exit(2)
@@ -63,14 +72,16 @@ func main() {
 }
 
 func run(m *Model) {
+	m.adopt()
 	prog := tea.NewProgram(m)
 	// Fermeture du terminal ou coupure SSH : quitter proprement.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	go func() { <-hup; prog.Quit() }()
 	_, err := prog.Run()
-	// Interrompre ce qui tourne encore et laisser effacer les copies partielles.
-	m.cancelAll()
+	// Interrompre ce qui tourne dans ce processus et laisser effacer les copies
+	// partielles. Les opérations en arrière-plan continuent.
+	m.cancelLocal()
 	m.q.wg.Wait()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "filou :", err)

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type Kind int
@@ -42,6 +44,8 @@ type Job struct {
 	Dest    string
 	Policy  Policy
 	undo    *Undo
+	bg      string // opération en arrière-plan : chemin de ses fichiers
+	away    bool   // finie pendant que filou était fermé
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -49,6 +53,7 @@ type Job struct {
 	mu      sync.Mutex
 	st      Status
 	restore []Pair
+	part    string   // copie partielle en cours
 	perm    bool     // un droit manquait pour l'élément en cours
 	denied  []string // éléments à reprendre en administrateur
 }
@@ -62,6 +67,8 @@ func (j *Job) noteDenied(src string) {
 		j.perm = false
 	}
 }
+
+func (j *Job) moved(p Pair) { j.mu.Lock(); j.restore = append(j.restore, p); j.mu.Unlock() }
 
 type Status struct {
 	Running, Finished, Cancelled bool
@@ -90,7 +97,9 @@ func (j *Job) fail(p string, err error) {
 }
 
 // Jobs exécute les opérations dans l'ordre, sur deux files : les transferts
-// de données d'un côté, les opérations instantanées de l'autre.
+// de données d'un côté, les opérations instantanées de l'autre. Les transferts
+// se font en arrière-plan (background.go) ; heavy ne sert que si c'est
+// impossible.
 type Jobs struct {
 	heavy, quick chan *Job
 	done         chan *Job
@@ -111,14 +120,30 @@ func NewJobs() *Jobs {
 	return q
 }
 
-func (q *Jobs) Add(j *Job) {
+// Add lance j. Une erreur signale que le transfert se fait, mais dans ce
+// processus : il s'arrêtera avec lui.
+func (q *Jobs) Add(j *Job) error {
+	c, err := q.quick, error(nil)
+	if j.isHeavy() {
+		if err = j.detach(); err == nil {
+			q.follow(j)
+			return nil
+		}
+		c = q.heavy
+	}
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	q.wg.Add(1)
-	if j.isHeavy() {
-		q.heavy <- j
-	} else {
-		q.quick <- j
+	c <- j
+	return err
+}
+
+// stop demande l'interruption.
+func (j *Job) stop() error {
+	if j.bg != "" {
+		return touchFile(j.bg + ".cancel")
 	}
+	j.cancel()
+	return nil
 }
 
 func (j *Job) isHeavy() bool {
@@ -133,8 +158,7 @@ func (j *Job) isHeavy() bool {
 		}
 	case KUndo:
 		for _, p := range j.undo.Pairs {
-			a, _ := ldevOf(p.From)
-			if b, _ := devOf(filepath.Dir(p.To)); a != b {
+			if crosses(p.From, filepath.Dir(p.To)) {
 				return true
 			}
 		}
@@ -142,10 +166,20 @@ func (j *Job) isHeavy() bool {
 	return false
 }
 
-func (j *Job) crosses(src string) bool {
+func (j *Job) crosses(src string) bool { return crosses(src, j.Dest) }
+
+// crosses dit si déplacer src dans dir demande une copie : autre disque, ou
+// même disque monté à deux endroits.
+func crosses(src, dir string) bool {
 	a, e1 := ldevOf(src)
-	b, e2 := devOf(j.Dest)
-	return e1 == nil && e2 == nil && a != b
+	b, e2 := devOf(dir)
+	if e1 != nil || e2 != nil || a != b {
+		return e1 == nil && e2 == nil
+	}
+	var x, y unix.Statx_t
+	e1 = unix.Statx(unix.AT_FDCWD, src, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &x)
+	e2 = unix.Statx(unix.AT_FDCWD, dir, 0, unix.STATX_MNT_ID, &y)
+	return e1 == nil && e2 == nil && x.Mask&y.Mask&unix.STATX_MNT_ID != 0 && x.Mnt_id != y.Mnt_id
 }
 
 func (j *Job) op() *Op {
@@ -154,6 +188,7 @@ func (j *Job) op() *Op {
 		onBytes: func(n int64) { j.set(func(s *Status) { s.Bytes += n }) },
 		onTotal: func(n int64) { j.set(func(s *Status) { s.Total += n }) },
 		onFile:  func(p string) { j.set(func(s *Status) { s.File = filepath.Base(p) }) },
+		onPart:  func(p string) { j.mu.Lock(); j.part = p; j.mu.Unlock() },
 		onSkip:  func(string) { j.set(func(s *Status) { s.Skipped++ }) },
 		onError: j.fail,
 	}
@@ -194,7 +229,7 @@ func (j *Job) run() {
 			seen[key] = true
 			before := j.Status()
 			if to := op.Transfer(s, j.Dest, j.Kind == KMove, counted[i]); to != "" {
-				j.restore = append(j.restore, Pair{to, s})
+				j.moved(Pair{to, s})
 			}
 			j.noteDenied(s)
 			after := j.Status()
@@ -212,7 +247,7 @@ func (j *Job) run() {
 			if j.Kind == KTrash {
 				var to string
 				if to, err = Trash(s); err == nil {
-					j.restore = append(j.restore, Pair{to, s})
+					j.moved(Pair{to, s})
 				}
 			} else {
 				err = Delete(s)
