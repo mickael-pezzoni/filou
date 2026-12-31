@@ -2,16 +2,19 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
 )
 
-var version = "0.1.0"
+//go:embed VERSION
+var version string
 
 func main() {
 	dirs := os.Args[1:]
@@ -21,7 +24,7 @@ func main() {
 			fmt.Println("Usage : filou [dossier_gauche] [dossier_droit]\n\nAppuie sur ? dans le programme pour voir les touches.")
 			return
 		case "-v", "--version":
-			fmt.Println("filou", version)
+			fmt.Println("filou", strings.TrimSpace(version))
 			return
 		}
 	}

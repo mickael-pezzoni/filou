@@ -43,8 +43,4 @@ Puis :
 
 ## Publier une version
 
-Crée une version `v0.2.0` depuis la page « Releases » du dépôt, ou :
-
-    git tag v0.2.0 && git push origin v0.2.0
-
-GitHub teste, compile et publie les fichiers sur la page des versions.
+Change le numéro dans le fichier `VERSION` et pousse sur `main` : GitHub teste, compile, crée le tag et publie. Si le numéro ne change pas, rien n'est publié.

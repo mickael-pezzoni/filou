@@ -1,16 +1,22 @@
-# Créer un tag « v1.2.3 » (git ou site de GitHub) teste, compile et publie cette version.
+# À chaque envoi sur main : tests. Si VERSION contient un numéro pas encore
+# publié : compilation, création du tag et publication.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -18,20 +24,30 @@ jobs:
           go-version-file: go.mod
       - name: Tester
         run: go vet ./... && go test ./...
+      - name: Lire la version
+        id: v
+        run: |
+          tag="v$(tr -d '[:space:]' < VERSION)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION invalide : $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          published=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "$tag" <<< "$published"; then
+            echo "$tag est déjà publiée, rien à faire."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Compiler
+        if: steps.v.outputs.new
         env:
           CGO_ENABLED: "0"
         run: |
           for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o "dist/filou-linux-$arch" .
+            GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/filou-linux-$arch" .
           done
           ./dist/filou-linux-amd64 --version
           cd dist && sha256sum filou-linux-* > SHA256SUMS
       - name: Publier
+        if: steps.v.outputs.new
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # La version existe déjà quand elle a été créée depuis le site de GitHub.
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          TAG: ${{ steps.v.outputs.tag }}
+        run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "filou ${TAG#v}" --generate-notes
