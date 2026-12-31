@@ -45,6 +45,7 @@ var helpLines = []string{
 	"DIVERS",
 	"  s / .          changer le tri / fichiers cachés",
 	"  t              afficher ou non la taille des dossiers",
+	"  f              chercher les fichiers en double (ici, ou dossiers cochés)",
 	"  x / e          interrompre les opérations / voir les erreurs",
 	"  p              actions des plugins",
 	"  Ctrl+R         actualiser",
@@ -108,7 +109,7 @@ func (m *Model) selLine() string {
 		n, more, _ := strings.Cut(m.sel.summary(m.sizes), ", ")
 		s = chip(n, cMark) + sMark.UnsetBold().Render("  "+more)
 	}
-	if len(m.jobs) > 0 && m.status != "" {
+	if (len(m.jobs) > 0 || m.searching()) && m.status != "" {
 		s += "   " + m.message()
 	} else if len(m.sel) > 0 {
 		if k := "    v voir   Échap vider"; ansi.StringWidth(s+k) <= m.w {
@@ -321,6 +322,9 @@ func (m *Model) statusLine() string {
 			run, st = j, s
 		}
 	}
+	if run == nil && m.searching() {
+		return fit(chip("Doublons", cGood)+"  "+m.dupProgress(m.w)+sDim.Render("   f voir"), m.w)
+	}
 	if run == nil {
 		return fit(" "+m.message(), m.w)
 	}
@@ -367,6 +371,9 @@ func (m *Model) hints() string {
 func (m *Model) dialog() string {
 	d := &m.dlg
 	w := min(78, m.w-4)
+	if d.kind == dDup { // chemins longs
+		w = min(120, m.w-4)
+	}
 	in := w - 4
 	var l []string
 	add := func(s string) { l = append(l, fit(s, in)) }
@@ -456,6 +463,8 @@ func (m *Model) dialog() string {
 		if d.kind == dActions {
 			keys = "Entrée lancer   Échap fermer"
 		}
+	case dDup:
+		l, keys = m.dupLines(in)
 	case dText:
 		end := min(len(d.lines), d.scroll+m.textRows())
 		for _, s := range d.lines[d.scroll:end] {

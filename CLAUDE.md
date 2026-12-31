@@ -22,3 +22,11 @@ Si le connecteur n'est pas disponible, dis-le et continue le travail.
 - Tester : `go vet ./... && go test ./...`
 - Compiler : `CGO_ENABLED=0 go build -o filou .`
 - Publier : changer `VERSION` et pousser sur `main`, la CI fait le reste. Ne crée pas de tag à la main.
+
+## Avant tout merge
+
+Avant de fusionner sur `main`, ou d'y pousser directement :
+
+1. Fais une revue de code de toutes les modifications (`/code-review`, ou une relecture complète du diff).
+2. Corrige les problèmes trouvés, puis relance les tests.
+3. Ne fusionne qu'une fois la revue sans problème restant. Dis à Micka ce que tu as choisi de ne pas corriger, et pourquoi.

@@ -44,8 +44,9 @@ type Job struct {
 	Dest    string
 	Policy  Policy
 	undo    *Undo
-	bg      string // opération en arrière-plan : chemin de ses fichiers
-	away    bool   // finie pendant que filou était fermé
+	bg      string             // opération en arrière-plan : chemin de ses fichiers
+	guard   func(string) error // vérification avant de supprimer un élément
+	away    bool               // finie pendant que filou était fermé
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -62,7 +63,8 @@ type Job struct {
 func (j *Job) noteDenied(src string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.perm {
+	// Pas avec guard : le mode administrateur referait l'opération sans vérifier.
+	if j.perm && j.guard == nil {
 		j.denied = append(j.denied, src)
 		j.perm = false
 	}
@@ -244,7 +246,12 @@ func (j *Job) run() {
 			}
 			op.onFile(s)
 			var err error
-			if j.Kind == KTrash {
+			if j.guard != nil {
+				err = j.guard(s)
+			}
+			if err != nil {
+				// laissé en place
+			} else if j.Kind == KTrash {
 				var to string
 				if to, err = Trash(s); err == nil {
 					j.moved(Pair{to, s})

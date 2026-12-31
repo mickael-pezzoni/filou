@@ -25,6 +25,7 @@ Puis :
 | `r` | renommer ; si plusieurs éléments sont cochés, avec un masque comme `Episodes {n}` |
 | `/` | filtrer |
 | `u` | annuler |
+| `f` | chercher les fichiers en double |
 | `p` | actions des plugins |
 | `?` | toutes les touches |
 
@@ -40,6 +41,16 @@ Coche des fichiers puis `r`. L'aperçu se met à jour pendant la saisie, l'exten
 | `{nn} - {nom}` | 01 - nom actuel… |
 
 L'ordre est celui des noms, dossier par dossier. Une vidéo et ses sous-titres de même nom reçoivent le même numéro. `Ctrl+R` passe à chercher/remplacer, puis aux expressions régulières.
+
+## Fichiers en double
+
+`f` cherche les fichiers identiques dans le dossier affiché et ses sous-dossiers, ou dans les dossiers cochés. `a` coche tous les exemplaires sauf un, puis `d` les met à la corbeille ou `D` les supprime.
+
+- Deux fichiers ne sont dits identiques qu'après lecture complète. Sur de gros fichiers c'est long : `Échap` laisse la recherche continuer pendant que tu utilises `filou`, `x` l'arrête et montre ce qui est déjà trouvé.
+- `f` rouvre les derniers résultats tant que tu restes dans les dossiers fouillés, `r` relance la même recherche, `n` en lance une dans le dossier affiché.
+- Un exemplaire est toujours gardé, et sa présence est revérifiée juste avant chaque suppression.
+- Les fichiers de moins de 1 Mo sont ignorés, et les fichiers cachés aussi, sauf s'ils sont affichés (`.`).
+- « lié ailleurs » : le fichier a un autre nom sur le disque (lien physique), le supprimer ne libère rien.
 
 ## Dossiers protégés
 

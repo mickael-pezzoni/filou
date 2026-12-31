@@ -26,6 +26,7 @@ const (
 	dSel     // contenu de la sélection
 	dText    // aide, infos, erreurs
 	dFilter
+	dDup // fichiers en double
 )
 
 // renMode est la façon de renommer en masse ; Ctrl+R passe à la suivante.
@@ -92,6 +93,7 @@ type Model struct {
 	every    time.Duration // entre deux mises à jour des plugins
 	denied   []string      // refusés faute de droits, à reprendre avec S
 	userFavs string        // en administrateur : favoris de l'utilisateur
+	dup      *DupSearch    // recherche de doublons en cours ou finie
 }
 
 func newModel(l, r string) *Model {
@@ -165,6 +167,11 @@ func (m *Model) start(j *Job) tea.Cmd {
 	if j.Kind != KUndo {
 		m.sel = Selection{}
 	}
+	return m.startTick()
+}
+
+// startTick anime l'avancement tant qu'il y a quelque chose en cours.
+func (m *Model) startTick() tea.Cmd {
 	if m.ticking {
 		return nil
 	}
@@ -221,7 +228,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.sizes.next(msg.side, m.p[msg.side])
 		}
 	case tickMsg:
-		if len(m.jobs) == 0 {
+		if len(m.jobs) == 0 && !m.searching() {
 			m.ticking = false
 			return m, nil
 		}
@@ -247,11 +254,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	case jobDoneMsg:
 		m.finish(msg.j)
-		return m, tea.Batch(m.waitJob(), m.reload(""))
+		var cmd tea.Cmd
+		if m.dup != nil && !m.dup.Running {
+			cmd = m.dup.check()
+		}
+		return m, tea.Batch(m.waitJob(), m.reload(""), cmd)
 	case sizeMsg:
 		if msg.id == m.dlg.id && m.dlg.kind != dNone && len(m.dlg.lines) > 0 {
 			m.dlg.lines[len(m.dlg.lines)-1] = fmt.Sprintf("Taille : %s, %s", human(msg.size), plural(msg.files, "fichier"))
 		}
+	case dupDoneMsg:
+		m.dupDone(msg)
+	case dupStaleMsg:
+		msg.s.drop(msg.out)
 	case adminMsg:
 		return m, m.adminDone(msg)
 	case execMsg:
@@ -505,6 +520,8 @@ func (m *Model) key(k string) tea.Cmd {
 			return nil
 		}
 		return p.load(m.act, filepath.Join(t, "files"), "", false)
+	case "f":
+		return m.dups()
 	case "p":
 		return m.pluginMenu()
 	case "b":
@@ -575,7 +592,7 @@ func (m *Model) key(k string) tea.Cmd {
 	case "?", "f1":
 		m.open(Dialog{kind: dText, title: "Touches", lines: helpLines})
 	case "q", "ctrl+c", "f10":
-		if len(m.jobs) == 0 {
+		if len(m.jobs) == 0 && !m.searching() {
 			return tea.Quit
 		}
 		m.confirm("Quitter ?", m.quitLines(), len(m.local()) > 0, func(string) (tea.Cmd, error) {
@@ -598,6 +615,9 @@ func (m *Model) quitLines() (l []string) {
 	}
 	if n > 0 {
 		l = append(l, plural(n, "opération")+" en cours : interruption en quittant.")
+	}
+	if m.searching() {
+		l = append(l, "La recherche de doublons sera abandonnée.")
 	}
 	return
 }
@@ -1118,6 +1138,8 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 		case "p", "q":
 			m.closeDlg()
 		}
+	case dDup:
+		return m.dupKey(k)
 	case dFavs:
 		n := len(d.paths2)
 		switch k {
