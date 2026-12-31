@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -161,10 +162,19 @@ func (j *Job) run() {
 				counted[i] = true
 			}
 		}
+		seen := map[string]bool{}
 		for i, s := range j.Sources {
 			if j.ctx.Err() != nil {
 				return
 			}
+			// Deux éléments choisis portant le même nom : « Remplacer » ne doit
+			// jamais écraser le premier avec le second.
+			key := strings.ToLower(filepath.Base(s))
+			op.policy = j.Policy
+			if seen[key] && j.Policy == Overwrite {
+				op.policy = KeepBoth
+			}
+			seen[key] = true
 			before := j.Status()
 			if to := op.Transfer(s, j.Dest, j.Kind == KMove, counted[i]); to != "" {
 				j.restore = append(j.restore, Pair{to, s})

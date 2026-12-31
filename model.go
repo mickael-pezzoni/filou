@@ -22,6 +22,7 @@ const (
 	dRename           // renommage en masse
 	dConflict         // que faire des doublons
 	dFavs
+	dSel  // contenu de la sélection
 	dText // aide, infos, erreurs
 	dFilter
 )
@@ -42,8 +43,9 @@ type Dialog struct {
 	paths  []string
 	dirs   map[string]bool
 	job    *Job
+	run    func() tea.Cmd
 	plan   []Pair
-	paths2 []string // favoris
+	paths2 []string // favoris ou sélection
 }
 
 type tickMsg struct{}
@@ -61,6 +63,7 @@ type Model struct {
 	w, h     int
 	p        [2]*Panel
 	act      int
+	sel      Selection
 	dlg      Dialog
 	dlgID    int
 	stopSize context.CancelFunc
@@ -74,9 +77,9 @@ type Model struct {
 }
 
 func newModel(l, r string) *Model {
-	m := &Model{q: NewJobs(), w: 80, h: 24}
+	m := &Model{q: NewJobs(), sel: Selection{}, w: 80, h: 24}
 	for i, d := range []string{l, r} {
-		m.p[i] = &Panel{Path: d, Marks: map[string]bool{}}
+		m.p[i] = &Panel{Path: d}
 	}
 	return m
 }
@@ -112,7 +115,7 @@ func (m *Model) start(j *Job) tea.Cmd {
 	m.jobs = append(m.jobs, j)
 	m.status = ""
 	if j.Kind != KUndo {
-		m.cur().Marks = map[string]bool{}
+		m.sel = Selection{}
 	}
 	if m.ticking {
 		return nil
@@ -135,6 +138,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		p.apply(msg)
+		m.prune(msg)
 	case tickMsg:
 		if len(m.jobs) == 0 {
 			m.ticking = false
@@ -258,33 +262,39 @@ func (m *Model) key(k string) tea.Cmd {
 		}
 	case "space", "insert":
 		if e, ok := p.Current(); ok {
-			if p.Marks[e.Name] {
-				delete(p.Marks, e.Name)
-			} else {
-				p.Marks[e.Name] = true
-			}
+			m.toggle(p, e)
 			p.move(1)
 		}
 	case "a", "ctrl+a":
 		all := len(p.View) > 0
 		for _, e := range p.View {
-			all = all && p.Marks[e.Name]
+			_, in := m.sel.cover(filepath.Join(p.Path, e.Name))
+			all = all && in
 		}
 		for _, e := range p.View {
-			if all {
-				delete(p.Marks, e.Name)
+			if path := filepath.Join(p.Path, e.Name); all {
+				delete(m.sel, path)
 			} else {
-				p.Marks[e.Name] = true
+				m.sel.add(path, e)
 			}
 		}
+		m.warnCovered(p)
 	case "*":
 		for _, e := range p.View {
-			if p.Marks[e.Name] {
-				delete(p.Marks, e.Name)
+			path := filepath.Join(p.Path, e.Name)
+			if _, ok := m.sel[path]; ok {
+				delete(m.sel, path)
 			} else {
-				p.Marks[e.Name] = true
+				m.sel.add(path, e)
 			}
 		}
+		m.warnCovered(p)
+	case "v":
+		if len(m.sel) == 0 {
+			m.say("Aucune sélection")
+			return nil
+		}
+		m.open(Dialog{kind: dSel, title: "Sélection", paths2: m.sel.paths()})
 	case "+":
 		return m.input("Cocher par motif (ex. *.mkv)", "*", func(s string) (tea.Cmd, error) {
 			n := 0
@@ -293,8 +303,7 @@ func (m *Model) key(k string) tea.Cmd {
 				if err != nil {
 					return nil, fmt.Errorf("motif invalide")
 				}
-				if ok {
-					p.Marks[e.Name] = true
+				if ok && m.sel.add(filepath.Join(p.Path, e.Name), e) {
 					n++
 				}
 			}
@@ -304,8 +313,14 @@ func (m *Model) key(k string) tea.Cmd {
 	case "esc":
 		if p.Filter != "" {
 			m.setFilter("")
+		} else if n := parents(m.sel.paths()); n > 1 {
+			// Une sélection faite dans plusieurs dossiers est longue à refaire.
+			m.confirm("Vider la sélection ?", []string{m.sel.summary() + "."}, false, func(string) (tea.Cmd, error) {
+				m.sel = Selection{}
+				return nil, nil
+			})
 		} else {
-			p.Marks = map[string]bool{}
+			m.sel = Selection{}
 		}
 		m.status = ""
 	case "/":
@@ -428,12 +443,68 @@ func (m *Model) setFilter(s string) {
 	m.refocus()
 }
 
+// targets : la sélection, sinon l'élément sous le curseur.
+func (m *Model) targets() []string {
+	if t := m.sel.paths(); len(t) > 0 {
+		return t
+	}
+	if e, ok := m.cur().Current(); ok {
+		return []string{filepath.Join(m.cur().Path, e.Name)}
+	}
+	return nil
+}
+
+func (m *Model) toggle(p *Panel, e Entry) {
+	path := filepath.Join(p.Path, e.Name)
+	if _, ok := m.sel[path]; ok {
+		delete(m.sel, path)
+		return
+	}
+	if !m.sel.add(path, e) {
+		m.warnCovered(p)
+	}
+}
+
+// warnCovered explique pourquoi on ne peut pas cocher ou décocher ici.
+func (m *Model) warnCovered(p *Panel) {
+	if c, ok := m.sel.cover(p.Path); ok {
+		m.warn("Déjà inclus : le dossier « " + clean(filepath.Base(c)) + " » est sélectionné en entier")
+	}
+}
+
+// prune oublie les éléments cochés qui ont disparu du dossier relu, et met
+// à jour la taille des autres.
+func (m *Model) prune(l loadedMsg) {
+	if len(m.sel) == 0 {
+		return
+	}
+	now := map[string]Entry{}
+	for _, e := range l.ents {
+		now[e.Name] = e
+	}
+	for q := range m.sel {
+		if filepath.Dir(q) != l.path {
+			continue
+		}
+		if e, ok := now[filepath.Base(q)]; ok {
+			m.sel[q] = e
+		} else {
+			delete(m.sel, q)
+		}
+	}
+}
+
 // names résume une liste de chemins pour une boîte de dialogue.
 func (m *Model) names(paths []string) (out []string) {
 	lim := max(3, min(8, m.h-14))
+	many := parents(paths) > 1
 	for i, p := range paths {
 		if i == lim && len(paths) > lim+1 {
 			return append(out, fmt.Sprintf("  … et %d autres", len(paths)-lim))
+		}
+		if many { // venant de plusieurs dossiers : montrer d'où
+			out = append(out, "  "+fitLeft(clean(p), min(78, m.w-4)-6))
+			continue
 		}
 		out = append(out, "  "+clean(filepath.Base(p)))
 	}
@@ -519,7 +590,6 @@ func (m *Model) sizeOf(paths []string) tea.Cmd {
 }
 
 func (m *Model) info() tea.Cmd {
-	t := m.cur().Targets()
 	e, ok := m.cur().Current()
 	if !ok {
 		return nil
@@ -535,24 +605,36 @@ func (m *Model) info() tea.Cmd {
 		to, _ := os.Readlink(path)
 		l = append(l, "Lien vers : "+clean(to))
 	}
-	t = []string{path}
 	m.open(Dialog{kind: dText, title: clean(e.Name), lines: append(l, "Taille : calcul…")})
-	return m.sizeOf(t)
+	return m.sizeOf([]string{path})
 }
 
 func (m *Model) transfer(k Kind) tea.Cmd {
-	src := m.cur().Targets()
+	src := m.targets()
 	if len(src) == 0 {
 		return nil
 	}
-	from := m.cur().Path
 	cmd := m.input(fmt.Sprintf("%s de %s vers :", verbs[k][0], plural(len(src), "élément")), withSlash(m.other().Path), func(s string) (tea.Cmd, error) {
 		d, err := m.dir(s)
 		if err != nil {
 			return nil, err
 		}
-		if k == KMove && d == from {
+		// Ce qui est déjà dans la destination n'a pas à bouger. Copier
+		// uniquement de tels éléments revient à les dupliquer.
+		var todo []string
+		for _, p := range src {
+			if filepath.Dir(p) != d {
+				todo = append(todo, p)
+			}
+		}
+		dupli := len(todo) == 0 && k == KCopy
+		if len(todo) == 0 && !dupli {
 			return nil, fmt.Errorf("les éléments sont déjà dans ce dossier")
+		}
+		here := len(src) - len(todo)
+		src := src
+		if !dupli {
+			src = todo
 		}
 		for _, p := range src {
 			if err := checkInside(p, d); err != nil {
@@ -560,20 +642,37 @@ func (m *Model) transfer(k Kind) tea.Cmd {
 			}
 		}
 		j := &Job{Kind: k, Sources: src, Dest: d}
+		run := func() tea.Cmd {
+			cmd := m.start(j)
+			if here > 0 && !dupli {
+				m.say(plural(here, "élément") + " déjà dans la destination, laissé en place")
+			}
+			return cmd
+		}
+		if dupli {
+			j.Policy = KeepBoth
+			return run(), nil
+		}
 		var dup []string
+		seen, twice := map[string]bool{}, false
 		for _, p := range src {
-			if exists(filepath.Join(d, filepath.Base(p))) {
+			key := strings.ToLower(filepath.Base(p))
+			if seen[key] {
+				twice = true
+			}
+			if seen[key] || exists(filepath.Join(d, filepath.Base(p))) {
 				dup = append(dup, p)
 			}
+			seen[key] = true
 		}
 		if len(dup) == 0 {
-			return m.start(j), nil
+			return run(), nil
 		}
-		if d == from { // dupliquer sur place
-			j.Policy = KeepBoth
-			return m.start(j), nil
+		l := m.names(dup)
+		if twice {
+			l = append(l, "", "La sélection contient plusieurs fois le même nom.", "Ces éléments seront numérotés, même avec « Remplacer ».")
 		}
-		m.open(Dialog{kind: dConflict, title: fmt.Sprintf("%s déjà dans la destination", plural(len(dup), "élément")), lines: m.names(dup), job: j})
+		m.open(Dialog{kind: dConflict, title: fmt.Sprintf("%s en double dans la destination", plural(len(dup), "nom")), lines: l, job: j, run: run})
 		return nil, nil
 	})
 	m.dlg.lines = append(m.names(src), "Taille : calcul…")
@@ -581,7 +680,7 @@ func (m *Model) transfer(k Kind) tea.Cmd {
 }
 
 func (m *Model) remove(k Kind) tea.Cmd {
-	src := m.cur().Targets()
+	src := m.targets()
 	if len(src) == 0 {
 		return nil
 	}
@@ -596,7 +695,7 @@ func (m *Model) remove(k Kind) tea.Cmd {
 }
 
 func (m *Model) rename() tea.Cmd {
-	src := m.cur().Targets()
+	src := m.targets()
 	if len(src) == 0 {
 		return nil
 	}
@@ -638,7 +737,7 @@ func (m *Model) doRename(ps []Pair) (tea.Cmd, error) {
 		inv[i] = Pair{p.To, p.From}
 	}
 	m.undo = append(m.undo, &Undo{Label: "Renommage", Pairs: inv, Rename: true})
-	m.cur().Marks = map[string]bool{}
+	m.sel = Selection{}
 	m.say("Renommage : " + plural(len(ps), "élément") + " (u pour annuler)")
 	return m.reload(filepath.Base(ps[0].To)), nil
 }
@@ -767,10 +866,35 @@ func (m *Model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 			if i := strings.Index("irg", k); i >= 0 && k != "enter" {
 				d.sel = i
 			}
-			j := d.job
-			j.Policy = Policy(d.sel)
+			d.job.Policy = Policy(d.sel)
+			run := d.run
 			m.closeDlg()
-			return m.start(j)
+			return run()
+		}
+	case dSel:
+		n := len(d.paths2)
+		switch k {
+		case "up", "k":
+			d.sel = max(0, d.sel-1)
+		case "down", "j":
+			d.sel = max(0, min(n-1, d.sel+1))
+		case "pgup":
+			d.sel = max(0, d.sel-m.page())
+		case "pgdown":
+			d.sel = max(0, min(n-1, d.sel+m.page()))
+		case "space", "d", "delete":
+			delete(m.sel, d.paths2[d.sel])
+			d.paths2 = append(d.paths2[:d.sel:d.sel], d.paths2[d.sel+1:]...)
+			d.sel = max(0, min(d.sel, len(d.paths2)-1))
+			if len(d.paths2) == 0 {
+				m.closeDlg()
+			}
+		case "enter":
+			to := d.paths2[d.sel]
+			m.closeDlg()
+			return m.cur().load(m.act, filepath.Dir(to), filepath.Base(to), false)
+		case "v", "q":
+			m.closeDlg()
 		}
 	case dFavs:
 		n := len(d.paths2)

@@ -46,9 +46,11 @@ var helpLines = []string{
 	"  a / *          tout cocher / inverser",
 	"  +              cocher par motif, ex. *.mkv",
 	"  /              filtrer la liste",
-	"  Échap          retirer le filtre, puis les coches",
+	"  v              voir la sélection, retirer un élément",
+	"  Échap          retirer le filtre, puis vider la sélection",
+	"  La sélection est gardée quand tu changes de dossier.",
 	"",
-	"AGIR (sur les éléments cochés, sinon celui du curseur)",
+	"AGIR (sur la sélection, sinon l'élément du curseur)",
 	"  c ou F5        copier vers l'autre panneau",
 	"  m ou F6        déplacer vers l'autre panneau",
 	"  r ou F2        renommer (en masse si plusieurs)",
@@ -100,10 +102,10 @@ func (m *Model) View() tea.View {
 		l := m.w / 2
 		panes = lipgloss.JoinHorizontal(lipgloss.Top, m.panel(0, l), m.panel(1, m.w-l))
 	}
-	screen := panes + "\n" + m.statusLine() + "\n" + m.hints()
+	screen := panes + "\n" + m.selLine() + "\n" + m.statusLine() + "\n" + m.hints()
 	if m.dlg.kind == dFilter {
 		m.dlg.in[0].SetWidth(m.w - 14)
-		screen = panes + "\n" + fit("Filtrer "+m.dlg.in[0].View(), m.w) + "\n" + fit(sDim.Render("Entrée garder   Échap retirer"), m.w)
+		screen = panes + "\n" + m.selLine() + "\n" + fit("Filtrer "+m.dlg.in[0].View(), m.w) + "\n" + fit(sDim.Render("Entrée garder   Échap retirer"), m.w)
 	} else if m.dlg.kind != dNone {
 		box := m.dialog()
 		x, y := (m.w-lipgloss.Width(box))/2, max(0, (m.h-lipgloss.Height(box))/2)
@@ -111,6 +113,18 @@ func (m *Model) View() tea.View {
 	}
 	v.Content = screen
 	return v
+}
+
+// selLine rappelle en permanence ce qui est sélectionné, tous dossiers confondus.
+func (m *Model) selLine() string {
+	if len(m.sel) == 0 {
+		return fit(sDim.Render(" Aucune sélection"), m.w)
+	}
+	t := " ✓ " + m.sel.summary()
+	if k := "   v voir   Échap vider"; ansi.StringWidth(t+k) <= m.w {
+		return fit(sMark.Render(t)+sDim.Render(k), m.w)
+	}
+	return fit(sMark.Render(t), m.w)
 }
 
 func (m *Model) panel(side, w int) string {
@@ -152,6 +166,7 @@ func (m *Model) panel(side, w int) string {
 		h += padLeft(arrow(ByDate, "Modifié"), dateW)
 	}
 	b.WriteString(bar + sDim.Render(fit(h, in)) + bar + "\n")
+	_, inside := m.sel.cover(p.Path)
 	for i := 0; i < rows; i++ {
 		n := p.Top + i
 		line := strings.Repeat(" ", in)
@@ -164,7 +179,8 @@ func (m *Model) panel(side, w int) string {
 		}
 		if n < len(p.View) {
 			e := p.View[n]
-			mk := p.Marks[e.Name]
+			_, mk := m.sel[filepath.Join(p.Path, e.Name)]
+			mk = mk || inside
 			pre, name, size := "  ", clean(e.Name), human(e.Size)
 			if mk {
 				pre = "✓ "
@@ -203,22 +219,14 @@ func (m *Model) panel(side, w int) string {
 		b.WriteString(bar + line + bar + "\n")
 	}
 	foot := " " + plural(len(p.View), "élément")
-	if len(p.Marks) > 0 {
-		var sz int64
-		dirs := false
-		for _, e := range p.All {
-			if p.Marks[e.Name] {
-				if e.Dir {
-					dirs = true
-				} else {
-					sz += e.Size
-				}
-			}
+	here := 0
+	for q := range m.sel {
+		if filepath.Dir(q) == p.Path {
+			here++
 		}
-		foot = fmt.Sprintf(" %s, %s", plural(len(p.Marks), "coché"), human(sz))
-		if dirs {
-			foot += " + dossiers"
-		}
+	}
+	if here > 0 {
+		foot += fmt.Sprintf(" · %d ✓ ici", here)
 	}
 	if p.Filter != "" {
 		foot += " · filtre : " + clean(p.Filter)
@@ -230,7 +238,7 @@ func (m *Model) panel(side, w int) string {
 	}
 	foot = ansi.Truncate(foot, max(0, in-3-ansi.StringWidth(free)), "… ")
 	fs := sDim
-	if len(p.Marks) > 0 {
+	if here > 0 {
 		fs = sMark
 	}
 	gap := max(0, in-2-ansi.StringWidth(foot)-ansi.StringWidth(free))
@@ -358,7 +366,7 @@ func (m *Model) dialog() string {
 			}
 		}
 		keys = "Entrée choisir   Échap annuler"
-	case dFavs:
+	case dFavs, dSel:
 		if len(d.paths2) == 0 {
 			add("Aucun favori. Appuie sur B dans un dossier pour l'ajouter.")
 		}
@@ -366,7 +374,7 @@ func (m *Model) dialog() string {
 		top := max(0, d.sel-rows+1)
 		for i := top; i < min(len(d.paths2), top+rows); i++ {
 			n := " "
-			if i < 9 {
+			if i < 9 && d.kind == dFavs {
 				n = fmt.Sprint(i + 1)
 			}
 			s := " " + n + "  " + fitLeft(clean(d.paths2[i]), in-5)
@@ -377,10 +385,13 @@ func (m *Model) dialog() string {
 			}
 		}
 		keys = "Entrée ouvrir   d retirer   Échap fermer"
+		if d.kind == dSel {
+			keys = "Entrée aller au dossier   Espace retirer   Échap fermer"
+		}
 	case dText:
 		end := min(len(d.lines), d.scroll+m.textRows())
 		for _, s := range d.lines[d.scroll:end] {
-			if s != "" && !strings.HasPrefix(s, " ") && len(d.lines) == len(helpLines) && s == strings.ToUpper(s) {
+			if s != "" && !strings.HasPrefix(s, " ") && len(d.lines) == len(helpLines) && (s == strings.ToUpper(s) || strings.HasPrefix(s, "AGIR")) {
 				s = sTitle.Render(s)
 			}
 			add(s)

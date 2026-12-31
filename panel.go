@@ -38,7 +38,6 @@ var sortNames = []string{"nom", "taille", "date", "type"}
 type Panel struct {
 	Path        string
 	All, View   []Entry
-	Marks       map[string]bool
 	Cursor, Top int
 	Filter      string
 	Sort        SortMode
@@ -110,18 +109,9 @@ func (p *Panel) apply(m loadedMsg) {
 			}
 		}
 	} else {
-		p.Marks, p.Filter, p.Cursor, p.Top = map[string]bool{}, "", 0, 0
+		p.Filter, p.Cursor, p.Top = "", 0, 0
 	}
 	p.Path, p.All, p.mtime, p.Free, p.Total = m.path, m.ents, m.mtime, m.free, m.tot
-	names := map[string]bool{}
-	for _, e := range p.All {
-		names[e.Name] = true
-	}
-	for n := range p.Marks {
-		if !names[n] {
-			delete(p.Marks, n)
-		}
-	}
 	p.refresh(focus)
 }
 
@@ -131,7 +121,6 @@ func (p *Panel) refresh(focus string) {
 	f := strings.ToLower(p.Filter)
 	for _, e := range p.All {
 		if !p.Hidden && strings.HasPrefix(e.Name, ".") {
-			delete(p.Marks, e.Name)
 			continue
 		}
 		if f != "" && !strings.Contains(strings.ToLower(e.Name), f) {
@@ -179,26 +168,6 @@ func (p *Panel) Current() (Entry, bool) {
 		return p.View[p.Cursor], true
 	}
 	return Entry{}, false
-}
-
-// Targets : les éléments cochés, sinon celui sous le curseur. Les éléments
-// cochés mais masqués par le filtre restent inclus.
-func (p *Panel) Targets() []string {
-	var out []string
-	if len(p.Marks) > 0 {
-		all := append([]Entry(nil), p.All...)
-		sort.Slice(all, func(i, j int) bool { return natLess(all[i].Name, all[j].Name) })
-		for _, e := range all {
-			if p.Marks[e.Name] {
-				out = append(out, filepath.Join(p.Path, e.Name))
-			}
-		}
-		return out
-	}
-	if e, ok := p.Current(); ok {
-		out = append(out, filepath.Join(p.Path, e.Name))
-	}
-	return out
 }
 
 // natLess : insensible à la casse, et « film 2 » avant « film 10 ».

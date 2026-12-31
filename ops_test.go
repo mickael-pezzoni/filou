@@ -294,3 +294,39 @@ func TestMisc(t *testing.T) {
 		}
 	}
 }
+
+func TestSelection(t *testing.T) {
+	s := Selection{}
+	s.add("/a/d/x", Entry{Size: 1})
+	s.add("/a/dd", Entry{Size: 1})
+	s.add("/b/f", Entry{Size: 1000})
+	if g := s.summary(); g != "3 fichiers sélectionnés, 1,0 ko, dans 3 emplacements" {
+		t.Fatal(g)
+	}
+	s.add("/a/d", Entry{Dir: true}) // absorbe /a/d/x mais pas /a/dd
+	if len(s) != 3 || s.add("/a/d/x", Entry{}) || s.add("/a/d", Entry{}) {
+		t.Fatal(s)
+	}
+	s.add("/l", Entry{Dir: true, Link: true})
+	if !s.add("/l/x", Entry{}) {
+		t.Fatal("un lien n'inclut pas son contenu")
+	}
+	if len(s.paths()) != 0 || len(s) != 0 {
+		t.Fatal("éléments disparus conservés")
+	}
+}
+
+// Deux fichiers différents du même nom, pris dans deux dossiers.
+func TestSameNameFromTwoFolders(t *testing.T) {
+	for _, base := range []string{t.TempDir(), otherDisk(t)} {
+		for _, k := range []Kind{KCopy, KMove} {
+			s := t.TempDir()
+			d, _ := os.MkdirTemp(base, "d")
+			a, b := put(t, s+"/1/film.mkv", "un"), put(t, s+"/2/film.mkv", "deux")
+			put(t, d+"/film.mkv", "vieux")
+			clear(t, do(&Job{Kind: k, Sources: []string{a, b}, Dest: d, Policy: Overwrite}))
+			want(t, d+"/film.mkv", "un")
+			want(t, d+"/film (2).mkv", "deux")
+		}
+	}
+}

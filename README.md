@@ -19,6 +19,7 @@ Puis :
 |---|---|
 | flèches, Tab | naviguer, changer de panneau |
 | Espace, `a`, `+` | cocher un élément, tout, par motif (`*.mkv`) |
+| `v` | voir la sélection, retirer un élément |
 | `c` / `m` | copier / déplacer vers l'autre panneau |
 | `d` / `D` | corbeille / suppression définitive |
 | `r` | renommer, en masse si plusieurs éléments sont cochés |
@@ -28,6 +29,8 @@ Puis :
 
 ## À savoir
 
+- Sans dossier précisé, `filou` s'ouvre dans le dossier courant.
+- La sélection est gardée d'un dossier à l'autre et commune aux deux panneaux : coche des fichiers à plusieurs endroits, puis agis une seule fois.
 - La corbeille reste sur le même disque : l'espace n'est libéré qu'après suppression définitive (`T` ouvre la corbeille, puis `D`).
 - Rien n'est écrasé sans demander. Lors d'un déplacement entre disques, un original n'est effacé qu'une fois sa copie complète.
 - Quitter interrompt les opérations. Pour une longue copie en SSH, lance `filou` dans `tmux`.
