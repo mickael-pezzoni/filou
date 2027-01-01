@@ -21,7 +21,7 @@ Si le connecteur n'est pas disponible, dis-le et continue le travail.
 
 - Tester : `go vet ./... && go test ./...`
 - Compiler : `CGO_ENABLED=0 go build -o filou .`
-- Publier : changer `VERSION` et pousser sur `main`, la CI fait le reste. Ne crée pas de tag à la main.
+- Publier : changer `VERSION` et pousser sur `main`, la CI fait le reste. Ne crée pas de tag à la main. Ajoute `store/notes/<version>.md` : une ou deux phrases pour les utilisateurs, affichées sur le store.
 
 ## Avant tout merge
 

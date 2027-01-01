@@ -94,4 +94,6 @@ Les plugins sont mis à jour toutes les 2 secondes. Pour changer ce délai, écr
 
 ## Publier une version
 
-Change le numéro dans le fichier `VERSION` et pousse sur `main` : GitHub teste, compile, crée le tag et publie. Si le numéro ne change pas, rien n'est publié.
+Change le numéro dans le fichier `VERSION` et pousse sur `main` : GitHub teste, compile, crée le tag et publie. Si le numéro ne change pas, aucune version n'est publiée.
+
+La version part aussi sur le [store](https://store.pezzoni-mickael.workers.dev). Sa fiche est décrite par `store.json` et `store/presentation.md`, et ses notes, écrites pour les utilisateurs, par `store/notes/<version>.md`.

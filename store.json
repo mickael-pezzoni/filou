@@ -1,0 +1,29 @@
+{
+  "id": "filou",
+  "nom": "Filou",
+  "resume": "Gestionnaire de fichiers à deux panneaux pour le terminal Linux, entièrement au clavier.",
+  "statut": "stable",
+  "couleur": "#ff8f45",
+  "suiviGithub": true,
+  "presentation": "store/presentation.md",
+  "cibles": [
+    {
+      "type": "terminal",
+      "os": "linux",
+      "arch": "x64",
+      "libelle": "PC 64 bits",
+      "detail": "PC et serveurs classiques",
+      "fichier": "filou-linux-amd64",
+      "commande": "curl -fLo filou {url} && sudo install -m 755 filou /usr/local/bin/filou"
+    },
+    {
+      "type": "terminal",
+      "os": "linux",
+      "arch": "arm64",
+      "libelle": "ARM 64 bits",
+      "detail": "Raspberry Pi 64 bits et NAS ARM",
+      "fichier": "filou-linux-arm64",
+      "commande": "curl -fLo filou {url} && sudo install -m 755 filou /usr/local/bin/filou"
+    }
+  ]
+}

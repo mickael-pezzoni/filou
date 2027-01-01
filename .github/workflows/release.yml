@@ -1,5 +1,6 @@
 # À chaque envoi sur main : tests. Si VERSION contient un numéro pas encore
-# publié : compilation, création du tag et publication.
+# publié : compilation, création du tag et publication. Ensuite, le store reçoit
+# la version en cours : sans nouveau numéro, seule sa fiche est mise à jour.
 name: Release
 
 on:
@@ -15,6 +16,8 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -54,3 +57,25 @@ jobs:
         env:
           TAG: ${{ steps.v.outputs.tag }}
         run: gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "filou ${TAG#v}" --generate-notes
+
+  # À part : une panne du store ne bloque pas la release, et se relance seule.
+  store:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Récupérer les fichiers de la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --dir dist --pattern 'filou-linux-*' --pattern SHA256SUMS
+          cd dist && sha256sum --check --ignore-missing SHA256SUMS
+      - name: Publier sur le store
+        env:
+          STORE_URL: https://store.pezzoni-mickael.workers.dev
+          STORE_KEY: ${{ secrets.STORE_KEY }}
+        run: node store/publier.mjs --version "$TAG" --fichiers dist
