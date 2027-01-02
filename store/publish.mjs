@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Publie une version sur le store. À copier dans store/publier.mjs du repo.
-//   node store/publier.mjs --version v1.2.3 [--fichiers dist]
+// Publie une version sur le store. À copier dans store/publish.mjs du repo.
+//   node store/publish.mjs --version v1.2.3 [--fichiers dist]
 // Variables : STORE_URL, STORE_KEY. Aucune dépendance, Node 20 ou plus.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";

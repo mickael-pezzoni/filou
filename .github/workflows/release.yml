@@ -113,4 +113,4 @@ jobs:
         env:
           STORE_URL: https://store.pezzoni-mickael.workers.dev
           STORE_KEY: ${{ secrets.STORE_KEY }}
-        run: node store/publier.mjs --version "$TAG" --fichiers dist
+        run: node store/publish.mjs --version "$TAG" --fichiers dist
