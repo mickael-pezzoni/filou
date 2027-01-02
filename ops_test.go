@@ -47,11 +47,17 @@ func otherRoot() string {
 func otherDisk(t *testing.T) string {
 	d, err := os.MkdirTemp(otherRoot(), "filou")
 	if err != nil {
+		if os.Getenv("FILOU_AUTRE_DISQUE") != "" {
+			t.Fatal(err) // demandé exprès : ne pas sauter le test en silence
+		}
 		t.Skip("pas de second disque")
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
 	a, _ := devOf(d)
 	if b, _ := devOf(t.TempDir()); a == b {
+		if os.Getenv("FILOU_AUTRE_DISQUE") != "" {
+			t.Fatal("FILOU_AUTRE_DISQUE est sur le même disque")
+		}
 		t.Skip("même disque")
 	}
 	return d

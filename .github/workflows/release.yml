@@ -15,6 +15,7 @@ permissions:
 # Une PR ne doit pas faire attendre ni annuler une publication.
 concurrency:
   group: ${{ github.event_name == 'push' && 'release' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:
