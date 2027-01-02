@@ -1,4 +1,5 @@
-# À chaque envoi sur main : tests. Si VERSION contient un numéro pas encore
+# À chaque PR et envoi sur main : tests sous Linux et macOS. Ensuite, sur main
+# seulement : si VERSION contient un numéro pas encore
 # publié : compilation, création du tag et publication. Ensuite, le store reçoit
 # la version en cours : sans nouveau numéro, seule sa fiche est mise à jour.
 name: Release
@@ -6,16 +7,48 @@ name: Release
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
+# Une PR ne doit pas faire attendre ni annuler une publication.
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'push' && 'release' || github.ref }}
 
 jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Monter un second disque (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil create -quiet -size 300m -fs APFS -volname filou-test "$RUNNER_TEMP/disque.dmg"
+          hdiutil attach -quiet -nobrowse "$RUNNER_TEMP/disque.dmg"
+          echo "FILOU_AUTRE_DISQUE=/Volumes/filou-test" >> "$GITHUB_ENV"
+      - name: Tester
+        run: go vet ./... && go test ./...
+      - name: Compiler comme pour une publication, et lancer
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/filou" .
+          "$RUNNER_TEMP/filou" --version
+
   release:
+    needs: tests
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.v.outputs.tag }}
     env:
@@ -25,8 +58,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Tester
-        run: go vet ./... && go test ./...
       - name: Lire la version
         id: v
         run: |
@@ -44,10 +75,11 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/filou-linux-$arch" .
+          for cible in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            export GOOS=${cible%-*} GOARCH=${cible#*-}
+            go build -trimpath -ldflags "-s -w" -o "dist/filou-$cible" .
             for p in plugins/*/; do
-              GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/filou-plugin-$(basename "$p")-linux-$arch" "./$p"
+              go build -trimpath -ldflags "-s -w" -o "dist/filou-plugin-$(basename "$p")-$cible" "./$p"
             done
           done
           ./dist/filou-linux-amd64 --version
@@ -72,7 +104,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$TAG" --dir dist --pattern 'filou-linux-*' --pattern SHA256SUMS
+          gh release download "$TAG" --dir dist --pattern 'filou-linux-*' --pattern 'filou-darwin-*' --pattern SHA256SUMS
           cd dist && sha256sum --check --ignore-missing SHA256SUMS
       - name: Publier sur le store
         env:
