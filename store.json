@@ -7,6 +7,12 @@
   "suiviGithub": true,
   "logo": "store/logo.svg",
   "presentation": "store/presentation.md",
+  "captures": [
+    "store/captures/deux-panneaux.png",
+    "store/captures/renommer-en-masse.png",
+    "store/captures/fichiers-en-double.png",
+    "store/captures/copie-en-arriere-plan.png"
+  ],
   "cibles": [
     {
       "type": "terminal",
