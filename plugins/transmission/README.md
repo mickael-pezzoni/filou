@@ -8,7 +8,7 @@ Dans `filou`, `p` puis « Cocher les orphelins » les ajoute à la sélection du
 
 ## Installer
 
-Sur la machine où tourne `filou` (remplace `amd64` par `arm64` si besoin) :
+Sur la machine où tourne `filou` (remplace `amd64` par `arm64` si besoin, et `linux` par `darwin` sur un Mac) :
 
     mkdir -p ~/.config/filou/plugins && cd ~/.config/filou/plugins
     curl -fLo transmission https://github.com/mickael-pezzoni/filou/releases/latest/download/filou-plugin-transmission-linux-amd64

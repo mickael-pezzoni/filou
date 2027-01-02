@@ -62,7 +62,7 @@ type marksMsg struct {
 }
 
 func pluginDir() string {
-	c, err := os.UserConfigDir()
+	c, err := configDir()
 	if err != nil {
 		return ""
 	}

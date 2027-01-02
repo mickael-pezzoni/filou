@@ -54,6 +54,10 @@ func runUpdate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Sous macOS, le chemin peut être un lien : remplacer sa cible.
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = 30 * time.Second
 	u := updater{
@@ -106,10 +110,10 @@ func (u *updater) run(ctx context.Context) error {
 		return nil
 	}
 
-	suffix := "-linux-" + runtime.GOARCH
+	suffix := "-" + runtime.GOOS + "-" + runtime.GOARCH
 	if err := prepare("filou "+latest, "filou"+suffix, u.exe); err != nil {
 		if errors.Is(err, errNoAsset) {
-			return fmt.Errorf("pas de version publiée pour cette machine (%s)", runtime.GOARCH)
+			return fmt.Errorf("pas de version publiée pour cette machine (%s %s)", runtime.GOOS, runtime.GOARCH)
 		}
 		return err
 	}
@@ -263,7 +267,7 @@ func sudoInstall(ctx context.Context, t update) error {
 		return errors.New("sudo n'est pas installé sur cette machine")
 	}
 	c := exec.CommandContext(ctx, "sudo", "-p", "[filou] Mot de passe de %p : ", "--", "sh", "-c",
-		`install -m 755 "$1" "$2.new" && [ "$(sha256sum < "$2.new" | cut -c1-64)" = "$3" ] && mv -f "$2.new" "$2" || { rm -f "$2.new"; exit 1; }`, "sh", t.tmp, t.dst, t.sum)
+		`install -m 755 "$1" "$2.new" && [ "$(`+sha256Cmd+` < "$2.new" | cut -c1-64)" = "$3" ] && mv -f "$2.new" "$2" || { rm -f "$2.new"; exit 1; }`, "sh", t.tmp, t.dst, t.sum)
 	// Pas de SIGKILL : sudo doit pouvoir rétablir l'affichage du terminal.
 	c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
 	c.WaitDelay = 3 * time.Second

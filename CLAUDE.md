@@ -1,8 +1,10 @@
 # filou
 
-Gestionnaire de fichiers à deux panneaux pour le terminal Linux. Go + Bubble Tea, un seul binaire. Il reste générique : rien de propre à Jellyfin ou à un autre service dans le code.
+Gestionnaire de fichiers à deux panneaux pour le terminal Linux et macOS. Go + Bubble Tea, un seul binaire. Il reste générique : rien de propre à Jellyfin ou à un autre service dans le code.
 
 Ce qui touche à un service précis va dans un plugin : un programme séparé, dans `plugins/<nom>/`, sans import commun avec `filou` (protocole : `PLUGINS.md`).
+
+Ce qui dépend du système va dans `sys_linux.go` et `sys_darwin.go`, pas ailleurs.
 
 ## Suivi dans Finish it
 
@@ -20,6 +22,7 @@ Si le connecteur n'est pas disponible, dis-le et continue le travail.
 ## Commandes
 
 - Tester : `go vet ./... && go test ./...`
+- Vérifier la version macOS depuis Linux : `GOOS=darwin go vet ./...` (la CI la teste sur un vrai Mac, à chaque PR)
 - Compiler : `CGO_ENABLED=0 go build -o filou .`
 - Publier : changer `VERSION` et pousser sur `main`, la CI fait le reste. Ne crée pas de tag à la main. Ajoute `store/notes/<version>.md` : une ou deux phrases pour les utilisateurs, affichées sur le store.
 

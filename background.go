@@ -134,8 +134,11 @@ func (j *Job) detach() (err error) {
 	if err := writeGob(base+".job", bgSpec{j.Kind, j.Sources, j.Dest, j.Policy, j.undo}); err != nil {
 		return err
 	}
-	// /proc/self/exe reste valable si filou est mis à jour entre-temps.
-	c := exec.Command("/proc/self/exe", "--worker", base)
+	exe, err := selfExe()
+	if err != nil {
+		return err
+	}
+	c := exec.Command(exe, "--worker", base)
 	c.Dir = "/" // ne pas retenir un disque à démonter
 	c.ExtraFiles = []*os.File{lock}
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

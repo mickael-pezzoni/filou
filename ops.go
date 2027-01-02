@@ -68,18 +68,37 @@ func freeSpace(p string) (free, total uint64, err error) {
 
 // renameNoReplace renomme sans jamais écraser une cible existante.
 func renameNoReplace(from, to string) error {
-	err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	err := renameExcl(from, to)
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.ENOTSUP) {
 		// Certains systèmes de fichiers (NFS, FUSE...) n'ont pas NOREPLACE.
-		if exists(to) {
+		if exists(to) && !sameEntry(from, to) {
 			return &os.LinkError{Op: "rename", Old: from, New: to, Err: unix.EEXIST}
 		}
+		return os.Rename(from, to)
+	}
+	if errors.Is(err, unix.EEXIST) && sameEntry(from, to) {
 		return os.Rename(from, to)
 	}
 	if err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil
+}
+
+// sameEntry dit si from et to désignent un seul élément dont seule la casse
+// change : « Film » et « film », sur un disque qui ne les distingue pas.
+func sameEntry(from, to string) bool {
+	if from == to || filepath.Dir(from) != filepath.Dir(to) {
+		return false
+	}
+	a, e1 := os.Lstat(from)
+	b, e2 := os.Lstat(to)
+	if e1 != nil || e2 != nil || !os.SameFile(a, b) {
+		return false
+	}
+	// Deux liens physiques sont deux éléments distincts d'un même fichier.
+	st, ok := a.Sys().(*syscall.Stat_t)
+	return a.IsDir() || ok && st.Nlink == 1
 }
 
 // freeName trouve « nom (2).ext », « nom (3).ext »...
@@ -144,10 +163,19 @@ func checkInside(src, destDir string) error {
 	if err != nil {
 		return err
 	}
+	errIn := errors.New("impossible de mettre un dossier dans lui-même")
 	if d == s || strings.HasPrefix(d, strings.TrimSuffix(s, "/")+"/") {
-		return errors.New("impossible de mettre un dossier dans lui-même")
+		return errIn
 	}
-	return nil
+	// Le même dossier peut s'écrire autrement : /Films et /films sous macOS.
+	for ; ; d = filepath.Dir(d) {
+		if dfi, err := os.Stat(d); err == nil && os.SameFile(fi, dfi) {
+			return errIn
+		}
+		if d == filepath.Dir(d) {
+			return nil
+		}
+	}
 }
 
 var errSame = errors.New("la source et la destination sont le même fichier")
@@ -435,7 +463,7 @@ func RenameBatch(pairs []Pair) error {
 		src[p.From] = true
 	}
 	for _, p := range pairs {
-		if !src[p.To] && exists(p.To) {
+		if !src[p.To] && exists(p.To) && !sameEntry(p.From, p.To) {
 			return fmt.Errorf("« %s » existe déjà", filepath.Base(p.To))
 		}
 	}

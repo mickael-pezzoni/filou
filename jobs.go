@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type Kind int
@@ -178,10 +176,7 @@ func crosses(src, dir string) bool {
 	if e1 != nil || e2 != nil || a != b {
 		return e1 == nil && e2 == nil
 	}
-	var x, y unix.Statx_t
-	e1 = unix.Statx(unix.AT_FDCWD, src, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &x)
-	e2 = unix.Statx(unix.AT_FDCWD, dir, 0, unix.STATX_MNT_ID, &y)
-	return e1 == nil && e2 == nil && x.Mask&y.Mask&unix.STATX_MNT_ID != 0 && x.Mnt_id != y.Mnt_id
+	return otherMount(src, dir)
 }
 
 func (j *Job) op() *Op {

@@ -164,7 +164,7 @@ func keepFirst(a, b *dupFile) bool {
 func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 	out := map[int64][]*dupFile{}
 	seen := map[[2]uint64]bool{}
-	mounts := map[uint64]int64{} // type de chaque système de fichiers
+	mounts := map[uint64]fsKind{}
 	for _, root := range s.real {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if s.ctx.Err() != nil {
@@ -194,10 +194,9 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 			dev := uint64(sys.Dev)
 			if d.IsDir() {
 				if _, ok := mounts[dev]; !ok {
-					mounts[dev] = fsType(p)
+					mounts[dev] = fsInfo(p)
 				}
-				switch mounts[dev] {
-				case unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC: // fichiers fictifs
+				if mounts[dev].fake {
 					return filepath.SkipDir
 				}
 				return nil
@@ -206,8 +205,12 @@ func (s *DupSearch) list(unread *int) map[int64][]*dupFile {
 			if fi.Size() < dupMin {
 				return nil
 			}
+			if offloaded(sys) {
+				*unread++
+				return nil
+			}
 			id := [2]uint64{dev, sys.Ino}
-			if mounts[dev] == unix.FUSE_SUPER_MAGIC {
+			if mounts[dev].pool {
 				id = behindPool(p, id)
 			}
 			if seen[id] {
@@ -228,25 +231,17 @@ func isTrash(p string) bool {
 	return strings.HasPrefix(n, ".Trash") || n == "Trash" && exists(filepath.Join(p, "files")) && exists(filepath.Join(p, "info"))
 }
 
-func fsType(p string) int64 {
-	var st unix.Statfs_t
-	if unix.Statfs(p, &st) != nil {
-		return 0
-	}
-	return int64(st.Type)
+// fsKind décrit le système de fichiers d'un dossier ; voir fsInfo.
+type fsKind struct {
+	fake   bool // fichiers fictifs, comme /proc
+	pool   bool // peut-être un regroupement de disques
+	inodes bool // disque local ordinaire
 }
 
 // trueInodes dit si p est sur un disque local ordinaire, où deux fichiers
 // distincts ont toujours des numéros distincts. Ce n'est pas garanti sur un
 // partage réseau, un regroupement de disques, une superposition ou une clé FAT.
-var trueInodes = func(p string) bool {
-	switch fsType(p) {
-	case unix.EXT4_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.TMPFS_MAGIC,
-		unix.F2FS_SUPER_MAGIC, 0x2fc12fc1: // ZFS
-		return true
-	}
-	return false
-}
+var trueInodes = func(p string) bool { return fsInfo(p).inodes }
 
 // behindPool identifie le vrai fichier derrière un regroupement de disques
 // mergerfs, où il est visible à la fois dans le groupe et sur son disque.

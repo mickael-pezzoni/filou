@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		return
+	}
+	// Sous macOS, /var est un lien : partir du vrai chemin.
+	if d, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
+		os.Setenv("TMPDIR", d)
 	}
 	os.Exit(m.Run())
 }
@@ -56,7 +61,11 @@ func TestBackgroundMove(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	s, d := t.TempDir(), otherDisk(t)
 	// Nom en latin-1 : il doit traverser les fichiers d'échange intact.
-	f := put(t, s+"/\xe9t\xe9.mkv", "film")
+	name := "\xe9t\xe9.mkv"
+	if runtime.GOOS == "darwin" { // noms UTF-8 obligatoires
+		name = "été.mkv"
+	}
+	f := put(t, s+"/"+name, "film")
 	base, release := blockQueue(t)
 
 	// Un premier filou lance le déplacement puis disparaît.
@@ -79,7 +88,7 @@ func TestBackgroundMove(t *testing.T) {
 	j := finished(t, m.q)
 	clear(t, j.Status())
 	gone(t, f)
-	to := d + "/\xe9t\xe9.mkv"
+	to := d + "/" + name
 	want(t, to, "film")
 
 	// Fini pendant une absence : signalé et annulable, jusqu'à ce qu'une

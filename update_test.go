@@ -69,7 +69,7 @@ func buildPlugin(t *testing.T, out string, flags ...string) {
 
 // Un plugin absent de la version publiée ne bloque pas la mise à jour.
 func TestUpdatePluginAbsent(t *testing.T) {
-	u, out := newUpdater(t, updateServer(t, "0.10.0", map[string]string{"filou-linux-" + runtime.GOARCH: "neuf"}), "0.9.0")
+	u, out := newUpdater(t, updateServer(t, "0.10.0", map[string]string{"filou-" + runtime.GOOS + "-" + runtime.GOARCH: "neuf"}), "0.9.0")
 	pl := filepath.Join(u.plugins, "ancien")
 	buildPlugin(t, pl, "-trimpath")
 	before := content(t, pl)
@@ -79,7 +79,7 @@ func TestUpdatePluginAbsent(t *testing.T) {
 }
 
 func TestUpdate(t *testing.T) {
-	arch := "-linux-" + runtime.GOARCH
+	arch := "-" + runtime.GOOS + "-" + runtime.GOARCH
 	url := updateServer(t, "0.10.0", map[string]string{"filou" + arch: "neuf", "filou-plugin-transmission" + arch: "plugin neuf"})
 	u, out := newUpdater(t, url, "0.9.0")
 	script(t, u.plugins, "perso", "echo\n")
@@ -113,7 +113,7 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestUpdateRefuse(t *testing.T) {
-	arch := "-linux-" + runtime.GOARCH
+	arch := "-" + runtime.GOOS + "-" + runtime.GOARCH
 	for _, c := range []struct {
 		name, current, file, body, want string
 		fail                            bool
@@ -121,7 +121,7 @@ func TestUpdateRefuse(t *testing.T) {
 		{"plus récent", "0.11.0", "filou" + arch, "neuf", "plus récent", false},
 		{"identique", "0.10.0", "filou" + arch, "ancien", "à jour", false},
 		{"abîmé", "0.9.0", "filou" + arch, "abîméneuf", "abîmé", true},
-		{"autre machine", "0.9.0", "filou-linux-riscv", "neuf", "pas de version publiée", true},
+		{"autre machine", "0.9.0", "filou-autre-riscv", "neuf", "pas de version publiée", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u, out := newUpdater(t, updateServer(t, "0.10.0", map[string]string{c.file: c.body}), c.current)

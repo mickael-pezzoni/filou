@@ -1,7 +1,7 @@
 {
   "id": "filou",
   "nom": "Filou",
-  "resume": "Gestionnaire de fichiers à deux panneaux pour le terminal Linux, entièrement au clavier.",
+  "resume": "Gestionnaire de fichiers à deux panneaux pour le terminal Linux et macOS, entièrement au clavier.",
   "statut": "stable",
   "couleur": "#ff8f45",
   "suiviGithub": true,
@@ -31,6 +31,24 @@
       "detail": "Raspberry Pi 64 bits et NAS ARM",
       "fichier": "filou-linux-arm64",
       "commande": "curl -fLo filou {url} && sudo install -m 755 filou /usr/local/bin/filou"
+    },
+    {
+      "type": "terminal",
+      "os": "macos",
+      "arch": "arm64",
+      "libelle": "Mac Apple Silicon",
+      "detail": "Puce M1 ou plus récente, macOS 13 ou plus",
+      "fichier": "filou-darwin-arm64",
+      "commande": "curl -fLo filou {url} && sudo mkdir -p /usr/local/bin && sudo install -m 755 filou /usr/local/bin/filou"
+    },
+    {
+      "type": "terminal",
+      "os": "macos",
+      "arch": "x64",
+      "libelle": "Mac Intel",
+      "detail": "macOS 13 ou plus",
+      "fichier": "filou-darwin-amd64",
+      "commande": "curl -fLo filou {url} && sudo mkdir -p /usr/local/bin && sudo install -m 755 filou /usr/local/bin/filou"
     }
   ]
 }

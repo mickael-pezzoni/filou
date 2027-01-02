@@ -1,13 +1,18 @@
 # filou
 
-Gestionnaire de fichiers à deux panneaux pour le terminal Linux, entièrement au clavier.
+Gestionnaire de fichiers à deux panneaux pour le terminal Linux et macOS, entièrement au clavier.
 
 ## Installer
 
-PC ou serveur classique (pour un Raspberry Pi 64 bits ou un NAS ARM, remplace `amd64` par `arm64`) :
+Linux, PC ou serveur classique (pour un Raspberry Pi 64 bits ou un NAS ARM, remplace `amd64` par `arm64`) :
 
     curl -fLo filou https://github.com/mickael-pezzoni/filou/releases/latest/download/filou-linux-amd64
     sudo install -m 755 filou /usr/local/bin/filou
+
+Mac (pour un Mac Intel, remplace `arm64` par `amd64`), macOS 13 ou plus :
+
+    curl -fLo filou https://github.com/mickael-pezzoni/filou/releases/latest/download/filou-darwin-arm64
+    sudo mkdir -p /usr/local/bin && sudo install -m 755 filou /usr/local/bin/filou
 
 Puis :
 
@@ -76,6 +81,13 @@ Quand un dossier est refusé, `filou` propose de continuer avec `sudo`, qui dema
 - Sur les rares serveurs réglés avec `KillUserProcesses=yes` (systemd), la déconnexion arrête aussi l'arrière-plan. `sudo loginctl enable-linger <utilisateur>` l'évite.
 - `u` ne vaut que pour la session en cours (ou un déplacement fini en arrière-plan), et pas pour les copies, remplacements, fusions ou suppressions définitives.
 - Les droits et dates sont conservés, pas les attributs étendus ni les ACL.
+
+## Sur Mac
+
+- La corbeille de `filou` n'est pas celle du Finder, qui ne la vide donc pas : `T` l'ouvre, `D` supprime définitivement. Elle est dans `~/.local/share/Trash`.
+- Si Bureau, Documents ou Téléchargements sont refusés, même avec `sudo`, autorise ton terminal dans Réglages Système > Confidentialité et sécurité > Accès complet au disque.
+- Les étiquettes du Finder et autres attributs étendus sont perdus lors d'une copie, ou d'un déplacement vers un autre disque.
+- La recherche de doublons ne lit pas les fichiers restés dans iCloud, pour ne pas les télécharger.
 
 ## Plugins
 

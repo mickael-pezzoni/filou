@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,15 +34,30 @@ func gone(t *testing.T, p string) {
 	}
 }
 
+// otherRoot est la racine d'un second disque. macOS n'a pas /dev/shm : la CI y
+// monte une image disque, donnée par FILOU_AUTRE_DISQUE.
+func otherRoot() string {
+	if d := os.Getenv("FILOU_AUTRE_DISQUE"); d != "" {
+		return d
+	}
+	return "/dev/shm"
+}
+
 // otherDisk renvoie un dossier sur un autre système de fichiers.
 func otherDisk(t *testing.T) string {
-	d, err := os.MkdirTemp("/dev/shm", "filou")
+	d, err := os.MkdirTemp(otherRoot(), "filou")
 	if err != nil {
+		if os.Getenv("FILOU_AUTRE_DISQUE") != "" {
+			t.Fatal(err) // demandé exprès : ne pas sauter le test en silence
+		}
 		t.Skip("pas de second disque")
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
 	a, _ := devOf(d)
 	if b, _ := devOf(t.TempDir()); a == b {
+		if os.Getenv("FILOU_AUTRE_DISQUE") != "" {
+			t.Fatal("FILOU_AUTRE_DISQUE est sur le même disque")
+		}
 		t.Skip("même disque")
 	}
 	return d
@@ -178,7 +194,7 @@ func TestDangers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, f, "f")
-	if Delete("/dev/shm") == nil {
+	if Delete(otherRoot()) == nil {
 		t.Fatal("point de montage supprimé")
 	}
 }
@@ -235,9 +251,10 @@ func TestTrashAndRestore(t *testing.T) {
 			gone(t, infoPath(to))
 		})
 	}
-	os.Remove("/dev/shm/.Trash-0/files")
-	os.Remove("/dev/shm/.Trash-0/info")
-	os.Remove("/dev/shm/.Trash-0")
+	trash := fmt.Sprintf("%s/.Trash-%d", otherRoot(), os.Getuid())
+	for _, p := range []string{trash + "/files", trash + "/info", trash} {
+		os.Remove(p)
+	}
 }
 
 func TestRename(t *testing.T) {
@@ -278,6 +295,34 @@ func TestRename(t *testing.T) {
 	}
 	if _, err = PlanRename([]string{"/x/a"}, no, "a", "../b", false); err == nil {
 		t.Fatal("« / » accepté")
+	}
+}
+
+// Sur un disque qui ignore la casse, « film » et « Film » sont un seul élément.
+func TestCase(t *testing.T) {
+	d := t.TempDir()
+	f := put(t, d+"/dir/film", "f")
+	if !exists(d + "/DIR") {
+		t.Skip("ce disque distingue la casse")
+	}
+	for _, p := range []Pair{{f, d + "/dir/Film"}, {d + "/dir", d + "/Dir"}} {
+		if err := RenameBatch([]Pair{p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l, _ := filepath.Glob(d + "/*/*"); len(l) != 1 || l[0] != d+"/Dir/Film" {
+		t.Fatal(l)
+	}
+	// Un autre fichier n'est pas écrasé, même si seule la casse diffère.
+	b := put(t, d+"/Dir/b", "b")
+	if RenameBatch([]Pair{{b, d + "/Dir/FILM"}}) == nil {
+		t.Fatal("écrasement accepté")
+	}
+	want(t, d+"/Dir/Film", "f")
+	// Un dossier écrit autrement reste le même dossier.
+	os.Mkdir(d+"/Dir/in", 0o755)
+	if checkInside(d+"/Dir", d+"/DIR/in") == nil {
+		t.Fatal("dossier dans lui-même accepté")
 	}
 }
 
