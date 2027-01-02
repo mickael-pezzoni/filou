@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -139,6 +140,14 @@ func pickOrphans(marks []Mark) Result {
 
 func confFile() (string, error) {
 	c, err := os.UserConfigDir()
+	// Comme filou : ~/.config aussi sous macOS.
+	if runtime.GOOS == "darwin" {
+		if c = os.Getenv("XDG_CONFIG_HOME"); !filepath.IsAbs(c) {
+			var h string
+			h, err = os.UserHomeDir()
+			c = filepath.Join(h, ".config")
+		}
+	}
 	return filepath.Join(c, "filou", "transmission.conf"), err
 }
 

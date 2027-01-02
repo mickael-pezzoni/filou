@@ -272,6 +272,7 @@ func frErr(err error) string {
 		{syscall.EEXIST, "existe déjà"},
 		{syscall.ENOSPC, "disque plein"},
 		{syscall.EDQUOT, "quota disque dépassé"},
+		{syscall.EILSEQ, "nom refusé par ce disque"},
 		{syscall.EROFS, "disque en lecture seule"},
 		{syscall.ENOTEMPTY, "dossier non vide"},
 		{syscall.EBUSY, "élément occupé"},

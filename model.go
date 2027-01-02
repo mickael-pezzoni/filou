@@ -587,7 +587,7 @@ func (m *Model) key(k string) tea.Cmd {
 		}
 		if e, ok := p.Current(); ok {
 			path := filepath.Join(p.Path, e.Name)
-			return func() tea.Msg { return execMsg{exec.Command("xdg-open", path).Run()} }
+			return func() tea.Msg { return execMsg{exec.Command(openCmd, path).Run()} }
 		}
 	case "?", "f1":
 		m.open(Dialog{kind: dText, title: "Touches", lines: helpLines})
@@ -1228,7 +1228,7 @@ func (m *Model) complete(s string) string {
 }
 
 func favFile() (string, error) {
-	c, err := os.UserConfigDir()
+	c, err := configDir()
 	return filepath.Join(c, "filou", "favoris"), err
 }
 

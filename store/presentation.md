@@ -6,4 +6,4 @@
 - **Ne rien perdre par erreur** : une corbeille, une annulation, et rien n'est écrasé sans demander.
 - **Ajouter des plugins**, par exemple pour suivre tes torrents Transmission.
 
-Une fois installé, `filou update` met à jour le programme et ses plugins.
+Filou fonctionne sous Linux et macOS. Une fois installé, `filou update` met à jour le programme et ses plugins.
