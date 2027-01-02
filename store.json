@@ -5,6 +5,7 @@
   "statut": "stable",
   "couleur": "#ff8f45",
   "suiviGithub": true,
+  "logo": "store/logo.svg",
   "presentation": "store/presentation.md",
   "cibles": [
     {
