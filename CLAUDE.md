@@ -23,6 +23,20 @@ Si le connecteur n'est pas disponible, dis-le et continue le travail.
 - Compiler : `CGO_ENABLED=0 go build -o filou .`
 - Publier : changer `VERSION` et pousser sur `main`, la CI fait le reste. Ne crée pas de tag à la main. Ajoute `store/notes/<version>.md` : une ou deux phrases pour les utilisateurs, affichées sur le store.
 
+## Messages de commit
+
+Tous les commits suivent [Conventional Commits](https://www.conventionalcommits.org/fr/v1.0.0/) : `type(portée): description`. Le titre d'une PR aussi, car il devient le message du commit quand elle est fusionnée en squash.
+
+- Types : `feat` (nouveauté), `fix` (correction), `docs`, `refactor`, `perf`, `test`, `style`, `build`, `ci`, `chore`, `revert`.
+- Portée facultative, en minuscules : `plugins`, `doublons`, `update`, `store`…
+- Description en français, à l'infinitif, sans majuscule au début ni point final.
+- Changement incompatible : `!` avant les deux-points, et un pied de page `BREAKING CHANGE: <explication>`.
+- Un commit = un seul type de changement. Sinon, sépare-le.
+
+Exemples : `feat(doublons): chercher les fichiers en double`, `fix(plugins): effacer le message d'erreur après une mise à jour`.
+
+Quand tu publies, `VERSION` suit les commits depuis la dernière version : `fix` seul → correctif (0.11.0 → 0.11.1), `feat` ou changement incompatible → mineure (0.11.0 → 0.12.0) tant que filou est en 0.x.
+
 ## Avant tout merge
 
 Avant de fusionner sur `main`, ou d'y pousser directement :
